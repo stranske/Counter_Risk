@@ -389,15 +389,13 @@ End Function
 
 Public Function ExecuteRunnerCommand(ByVal executablePath As String, ByVal command As String) As LaunchStatus
     Dim status As LaunchStatus
-    Dim repoRoot As String
     Dim shellCommand As String
     Dim exitCode As Long
 
     On Error GoTo ExecuteRunnerCommandError
 
-    repoRoot = ResolveRepoRoot()
     If LenB(Trim$(executablePath)) = 0 Then
-        executablePath = NormalizePathSeparators(repoRoot) & "\dist\counter-risk.exe"
+        executablePath = ResolveExecutablePath()
     End If
 
     shellCommand = BuildExecutableShellCommand(executablePath, command)
@@ -540,7 +538,18 @@ RunModeClickError:
 End Sub
 
 Private Function ResolveExecutablePath() As String
-    ResolveExecutablePath = NormalizePathSeparators(ResolveRepoRoot()) & "\dist\counter-risk.exe"
+    Dim repoRoot As String
+    Dim bundledExecutablePath As String
+
+    repoRoot = ResolveRepoRoot()
+    bundledExecutablePath = JoinPath(repoRoot, "bin\counter-risk.exe")
+    If FileExists(bundledExecutablePath) Then
+        ResolveExecutablePath = bundledExecutablePath
+        Exit Function
+    End If
+
+    ' Development fallback when no bundled executable exists under bin\.
+    ResolveExecutablePath = JoinPath(repoRoot, "dist\counter-risk.exe")
 End Function
 
 Private Function ResolveRepoRoot() As String

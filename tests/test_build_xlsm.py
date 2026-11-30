@@ -177,28 +177,45 @@ def test_build_xlsm_artifact_injects_metadata_into_core_properties(tmp_path: Pat
 
 
 def test_build_xlsm_artifact_retains_runnerlaunch_vba_markers(tmp_path: Path) -> None:
+    template_path = Path("assets/templates/counter_risk_template.xlsm")
     output_path = tmp_path / "Runner.generated.xlsm"
 
     xlsm.build_xlsm_artifact(
-        template_path=Path("assets/templates/counter_risk_template.xlsm"),
+        template_path=template_path,
         output_path=output_path,
         as_of_date=date(2026, 1, 31),
         run_date=datetime(2026, 2, 26, 12, 0, tzinfo=UTC),
         version="1.2.3",
     )
 
+    with ZipFile(template_path) as template_wb, ZipFile(output_path) as generated_wb:
+        assert generated_wb.read("xl/vbaProject.bin") == template_wb.read("xl/vbaProject.bin")
+
     # Extract the VBA module from the generated workbook
     from scripts import extract_vba_modules
 
+    template_modules = extract_vba_modules.extract_modules_from_workbook(template_path)
     modules = extract_vba_modules.extract_modules_from_workbook(output_path)
 
     assert "RunnerLaunch" in modules
     module_text = modules["RunnerLaunch"]
+    template_text = template_modules["RunnerLaunch"]
 
     assert 'Attribute VB_Name = "RunnerLaunch"' in module_text
     assert "Public Sub RunAll_Click()" in module_text
     assert "Public Sub RunExTrend_Click()" in module_text
     assert "Public Sub RunTrend_Click()" in module_text
+
+    resolver_pattern = re.compile(
+        r"Private\s+Function\s+ResolveExecutablePath\s*\(\s*\)\s+As\s+String.*?End\s+Function",
+        flags=re.IGNORECASE | re.DOTALL,
+    )
+    template_resolver = resolver_pattern.search(template_text)
+    built_resolver = resolver_pattern.search(module_text)
+    assert template_resolver is not None
+    assert built_resolver is not None
+    assert r"bin\counter-risk.exe" in built_resolver.group(0)
+    assert built_resolver.group(0).encode("utf-8") == template_resolver.group(0).encode("utf-8")
 
 
 def test_build_xlsm_artifact_raises_for_missing_template(tmp_path: Path) -> None:

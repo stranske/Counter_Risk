@@ -5,26 +5,25 @@ Use this checklist on a Windows machine with desktop Excel when validating macro
 ## Preconditions
 
 - Microsoft Excel with VBA macros enabled for trusted/signed workbooks.
-- `dist/counter-risk.exe` built and present (or equivalent packaged executable).
-- Generated workbook from the template builder, for example:
+- An assembled release bundle at `release/<version>/` containing `counter_risk_runner.xlsm` at the bundle root and `bin\counter-risk.exe`, with **no** `dist/` folder present in the bundle (so macro launch exercises the bundled executable path rather than the development fallback). For example:
 
 ```bash
-python -m counter_risk.build.xlsm \
-  --template-path assets/templates/counter_risk_template.xlsm \
-  --output-path dist/counter_risk_runner.xlsm \
-  --as-of-date 2026-01-31 \
-  --run-date 2026-02-26T12:00:00+00:00 \
-  --version 1.2.3
+python -m counter_risk.build.release \
+  --version 1.2.3 \
+  --output-dir release
 ```
+
+Verify that `release/1.2.3/bin/counter-risk.exe` exists and `release/1.2.3/dist/` does not exist before starting Excel.
 
 ## Manual Macro/Button Check
 
-1. Open `dist/counter_risk_runner.xlsm` in Excel.
+1. Open `release/<version>/counter_risk_runner.xlsm` in Excel.
 2. If prompted, click **Enable Content** so macros are active.
 3. Confirm the `Runner` sheet is present and shows action controls for:
    - `Run All`
    - `Run Ex Trend`
    - `Run Trend`
+   - `Dry-Run Discovery`
    - `Open Output Folder`
    - `Open Summary`
    - `Open Manifest`
@@ -33,15 +32,25 @@ python -m counter_risk.build.xlsm \
    - `RunAll_Click`
    - `RunExTrend_Click`
    - `RunTrend_Click`
+   - `DryRunDiscovery_Click`
    - `OpenOutputFolder_Click`
    - `OpenSummary_Click`
    - `OpenManifest_Click`
    - `OpenPPTFolder_Click`
 5. Select a valid month in cell `B3` on the `Runner` sheet.
-6. Trigger each run button once (`Run All`, `Run Ex Trend`, `Run Trend`) and verify:
+6. Trigger each of the four CLI-invoking buttons once (`Run All`, `Run Ex Trend`, `Run Trend`, and `Dry-Run Discovery`) and verify:
+   - Each button resolves and invokes `<bundle-root>\bin\counter-risk.exe` (without any `dist/` folder present).
    - Status cell `B7` transitions through launch states and ends at `Complete`.
-   - Result cell `B8` reports `Success`.
-   - A timestamped folder is created under `runs/`.
+   - Result cell `B8` reports `Success` (or the discovery `LaunchStatus` result for `Dry-Run Discovery`).
+   - For the three run modes, a timestamped folder is created under `runs/`.
+   - Record the invoked executable path and command status for all four buttons in the table below.
+
+| Button | Macro | Invoked Executable Path | Command Status |
+|---|---|---|---|
+| `Run All` | `RunAll_Click` | _Pending Windows run (`<bundle>\bin\counter-risk.exe`)_ | _Pending Windows run_ |
+| `Run Ex Trend` | `RunExTrend_Click` | _Pending Windows run (`<bundle>\bin\counter-risk.exe`)_ | _Pending Windows run_ |
+| `Run Trend` | `RunTrend_Click` | _Pending Windows run (`<bundle>\bin\counter-risk.exe`)_ | _Pending Windows run_ |
+| `Dry-Run Discovery` | `DryRunDiscovery_Click` | _Pending Windows run (`<bundle>\bin\counter-risk.exe`)_ | _Pending Windows run_ |
 7. Trigger `Open Output Folder` and verify the run folder opens in Windows Explorer.
 8. Trigger each of `Open Summary`, `Open Manifest`, and `Open PPT Folder` after a successful run and verify the target opens in Windows Explorer (or the associated viewer). If the target file or folder is missing, the macro writes an error message to result cell `B8` (`RESULT_CELL`) instead of failing silently:
    - `Open Summary` (`OpenSummary_Click`, spec `MS-OPEN-SUMMARY`) opens `DATA_QUALITY_SUMMARY.txt` from the resolved run folder.

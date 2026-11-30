@@ -45,7 +45,11 @@ Spec ID: `MS-RUN-ALL`
 
 Runs the counter-risk pipeline in **All Programs** mode for the month selected on the
 `Runner` sheet. It updates status/result cells so an operator can see whether
-execution completed successfully.
+execution completed successfully. Executable resolution (`ResolveExecutablePath`, shared
+by all CLI-invoking buttons and the empty-path default in `ExecuteRunnerCommand`) checks
+the assembled release bundle location `<workbook-root>\bin\counter-risk.exe` first via
+`FileExists` and falls back to the development location
+`<workbook-root>\dist\counter-risk.exe` second.
 
 ### `RunExTrend_Click`
 
@@ -137,6 +141,8 @@ Required inputs (sheet names, columns):
 - Parsed source fields from CPRS-CH totals rows: annualized volatility and notional
 
 Output expectations (ranges affected, invariants):
+- Resolves the CLI executable in order: bundle `bin\counter-risk.exe` first (when
+  present via `FileExists`), development `dist\counter-risk.exe` second
 - Writes status text to `Runner!B7` and result text to `Runner!B8`
 - Writes data quality status (text + fill color) to `Runner!B9` when a
   `DATA_QUALITY_SUMMARY.txt` is produced; if no summary file is present, the VBA
@@ -173,6 +179,8 @@ Required inputs (sheet names, columns):
 - Parsed source fields from CPRS-CH totals rows: annualized volatility and notional
 
 Output expectations (ranges affected, invariants):
+- Resolves the CLI executable in order: bundle `bin\counter-risk.exe` first (when
+  present via `FileExists`), development `dist\counter-risk.exe` second
 - Writes status text to `Runner!B7` and result text to `Runner!B8`
 - Writes data quality status (text + fill color) to `Runner!B9` when a
   `DATA_QUALITY_SUMMARY.txt` is produced
@@ -208,6 +216,8 @@ Required inputs (sheet names, columns):
 - Parsed source fields from CPRS-CH totals rows: annualized volatility and notional
 
 Output expectations (ranges affected, invariants):
+- Resolves the CLI executable in order: bundle `bin\counter-risk.exe` first (when
+  present via `FileExists`), development `dist\counter-risk.exe` second
 - Writes status text to `Runner!B7` and result text to `Runner!B8`
 - Writes data quality status (text + fill color) to `Runner!B9` when a
   `DATA_QUALITY_SUMMARY.txt` is produced
