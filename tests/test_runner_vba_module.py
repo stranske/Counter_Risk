@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from pathlib import Path
 
 from scripts import extract_vba_modules
@@ -243,3 +244,32 @@ def test_actual_module_matches_source_in_both_workbooks() -> None:
             extract_vba_modules.extract_modules_from_workbook(Path(workbook))["RunnerLaunch"]
             == _module_source()
         )
+
+
+def test_runner_vba_executable_resolution_prefers_bundle_bin_with_single_lookup() -> None:
+    module_source = _module_source()
+
+    resolver_match = re.search(
+        r"Private\s+Function\s+ResolveExecutablePath\s*\(\s*\)\s+As\s+String(?P<body>.*?)End\s+Function",
+        module_source,
+        flags=re.IGNORECASE | re.DOTALL,
+    )
+    assert resolver_match is not None
+    resolver_body = resolver_match.group("body")
+    bin_pos = resolver_body.find(r"bin\counter-risk.exe")
+    dist_pos = resolver_body.find(r"dist\counter-risk.exe")
+    assert bin_pos != -1
+    assert dist_pos != -1
+    assert bin_pos < dist_pos
+    assert "FileExists(" in resolver_body
+
+    execute_match = re.search(
+        r"Public\s+Function\s+ExecuteRunnerCommand\s*\(.*?\)\s+As\s+LaunchStatus(?P<body>.*?)End\s+Function",
+        module_source,
+        flags=re.IGNORECASE | re.DOTALL,
+    )
+    assert execute_match is not None
+    execute_body = execute_match.group("body")
+    assert "executablePath = ResolveExecutablePath()" in execute_body
+    assert r"dist\counter-risk.exe" not in execute_body
+    assert module_source.count(r"dist\counter-risk.exe") == 1

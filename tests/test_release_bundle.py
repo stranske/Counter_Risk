@@ -6,6 +6,7 @@ import io
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -13,6 +14,7 @@ from zipfile import ZipFile
 
 import pytest
 import yaml
+from scripts import extract_vba_modules
 
 from counter_risk.build import release
 from tests.utils.assertions import assert_numeric_outputs_close
@@ -581,3 +583,64 @@ def test_assemble_release_fails_fast_when_xlsm_template_missing(
 
     with pytest.raises(ValueError, match="Required XLSM template not found"):
         release.assemble_release("3.0.0", output_dir)
+
+
+def test_embedded_resolver_targets_release_bin_layout(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    real_template = (
+        Path(__file__).resolve().parents[1] / "assets" / "templates" / "counter_risk_template.xlsm"
+    )
+    repo_root = tmp_path / "repo"
+    _write_fake_repo(repo_root)
+    shutil.copy2(real_template, repo_root / "assets" / "templates" / "counter_risk_template.xlsm")
+    output_dir = tmp_path / "release"
+
+    monkeypatch.setattr(release, "repository_root", lambda: repo_root)
+    monkeypatch.setattr(
+        release,
+        "_executable_filename",
+        lambda *, for_windows=None: "counter-risk.exe",
+    )
+    monkeypatch.setattr(
+        release,
+        "_run_pyinstaller",
+        lambda root, spec_path: _create_fake_built_executable(root, "counter-risk.exe"),
+    )
+
+    bundle_dir = release.assemble_release("1.2.3", output_dir)
+
+    modules = extract_vba_modules.extract_modules_from_workbook(
+        bundle_dir / "counter_risk_runner.xlsm"
+    )
+    runner_launch_source = modules["RunnerLaunch"]
+    resolver_match = re.search(
+        r"Private\s+Function\s+ResolveExecutablePath\s*\(\s*\)\s+As\s+String(?P<body>.*?)End\s+Function",
+        runner_launch_source,
+        flags=re.IGNORECASE | re.DOTALL,
+    )
+    assert resolver_match is not None, "ResolveExecutablePath not found in embedded RunnerLaunch"
+
+    code_lines = [
+        line
+        for line in resolver_match.group("body").splitlines()
+        if not line.lstrip().startswith("'")
+    ]
+    resolver_code = "\n".join(code_lines)
+    candidate_paths = re.findall(
+        r'"\\?([^"\r\n]*counter-risk\.exe)"',
+        resolver_code,
+        flags=re.IGNORECASE,
+    )
+    assert candidate_paths, "ResolveExecutablePath must reference counter-risk.exe"
+
+    first_candidate = candidate_paths[0].replace("\\", "/")
+    manifest = json.loads((bundle_dir / "manifest.json").read_text(encoding="utf-8"))
+    manifest_executables = [
+        entry.replace("\\", "/") for entry in manifest["artifacts"]["executable"]
+    ]
+
+    assert first_candidate == "bin/counter-risk.exe"
+    assert manifest_executables == [first_candidate]
+    assert "FileExists(" in resolver_code, "ResolveExecutablePath must check file existence"
+    assert (bundle_dir / first_candidate).is_file()
