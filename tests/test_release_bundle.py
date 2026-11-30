@@ -634,13 +634,26 @@ def test_embedded_resolver_targets_release_bin_layout(
     )
     assert candidate_paths, "ResolveExecutablePath must reference counter-risk.exe"
 
-    first_candidate = candidate_paths[0].replace("\\", "/")
+    normalized_candidates = [path.replace("\\", "/") for path in candidate_paths]
+    first_candidate = normalized_candidates[0]
     manifest = json.loads((bundle_dir / "manifest.json").read_text(encoding="utf-8"))
     manifest_executables = [
         entry.replace("\\", "/") for entry in manifest["artifacts"]["executable"]
     ]
 
     assert first_candidate == "bin/counter-risk.exe"
+    assert normalized_candidates == ["bin/counter-risk.exe", "dist/counter-risk.exe"]
     assert manifest_executables == [first_candidate]
     assert "FileExists(" in resolver_code, "ResolveExecutablePath must check file existence"
     assert (bundle_dir / first_candidate).is_file()
+    assert not (bundle_dir / "dist").exists()
+
+    execute_match = re.search(
+        r"Public\s+Function\s+ExecuteRunnerCommand\s*\(.*?\)\s+As\s+LaunchStatus(?P<body>.*?)End\s+Function",
+        runner_launch_source,
+        flags=re.IGNORECASE | re.DOTALL,
+    )
+    assert execute_match is not None, "ExecuteRunnerCommand not found in embedded RunnerLaunch"
+    execute_body = execute_match.group("body")
+    assert "executablePath = ResolveExecutablePath()" in execute_body
+    assert r"dist\counter-risk.exe" not in execute_body

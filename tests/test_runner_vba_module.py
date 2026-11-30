@@ -256,12 +256,14 @@ def test_runner_vba_executable_resolution_prefers_bundle_bin_with_single_lookup(
     )
     assert resolver_match is not None
     resolver_body = resolver_match.group("body")
+    assert "ResolveRepoRoot()" in resolver_body
     bin_pos = resolver_body.find(r"bin\counter-risk.exe")
+    file_exists_pos = resolver_body.find("FileExists(")
     dist_pos = resolver_body.find(r"dist\counter-risk.exe")
     assert bin_pos != -1
+    assert file_exists_pos != -1
     assert dist_pos != -1
-    assert bin_pos < dist_pos
-    assert "FileExists(" in resolver_body
+    assert bin_pos < file_exists_pos < dist_pos
 
     execute_match = re.search(
         r"Public\s+Function\s+ExecuteRunnerCommand\s*\(.*?\)\s+As\s+LaunchStatus(?P<body>.*?)End\s+Function",
@@ -272,4 +274,15 @@ def test_runner_vba_executable_resolution_prefers_bundle_bin_with_single_lookup(
     execute_body = execute_match.group("body")
     assert "executablePath = ResolveExecutablePath()" in execute_body
     assert r"dist\counter-risk.exe" not in execute_body
+
+    build_command_match = re.search(
+        r"Public\s+Function\s+BuildCommand\s*\(.*?\)\s+As\s+String(?P<body>.*?)End\s+Function",
+        module_source,
+        flags=re.IGNORECASE | re.DOTALL,
+    )
+    assert build_command_match is not None
+    assert (
+        "status = ExecuteRunnerCommand(ResolveExecutablePath(), command)"
+        in build_command_match.group("body")
+    )
     assert module_source.count(r"dist\counter-risk.exe") == 1
