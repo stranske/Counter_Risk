@@ -4060,6 +4060,14 @@ def test_mosers_layout_overflow_is_reported_in_pipeline_manifest(
             "slot_limit": slot_limit,
         }
     assert manifest["data_quality"]["overall_status"] == "warn"
+    assert (
+        sum(
+            1
+            for warning in manifest["warnings_structured"]
+            if warning.get("code") == MOSERS_LAYOUT_OVERFLOW
+        )
+        == 2
+    )
 
     generated_mosers_output = run_dir / "all_programs-mosers-input.xlsx"
     assert generated_mosers_output.is_file()
