@@ -24,7 +24,7 @@ import counter_risk.pipeline.run as run_module
 from counter_risk.config import ReconciliationConfig, WorkflowConfig
 from counter_risk.mosers.workbook_generation import MosersLayoutOverflow
 from counter_risk.parsers import parse_fcm_totals, parse_futures_detail
-from counter_risk.pipeline.data_quality import build_data_quality
+from counter_risk.pipeline.data_quality import MOSERS_LAYOUT_OVERFLOW, build_data_quality
 from counter_risk.pipeline.parsing_types import UnmappedCounterpartyError
 from counter_risk.pipeline.run import run_pipeline
 
@@ -4031,13 +4031,13 @@ def test_mosers_layout_overflow_is_reported_in_pipeline_manifest(
     findings = [
         finding
         for finding in manifest["data_quality"]["findings"]
-        if finding["code"] == "MOSERS_LAYOUT_OVERFLOW"
+        if finding["code"] == MOSERS_LAYOUT_OVERFLOW
     ]
     assert len(findings) == 2
     warnings_by_sheet = {
         warning["sheet"]: warning
         for warning in manifest["warnings_structured"]
-        if warning.get("code") == "MOSERS_LAYOUT_OVERFLOW"
+        if warning.get("code") == MOSERS_LAYOUT_OVERFLOW
     }
     for finding, sheet, marker, dropped_count, slot_limit in (
         (findings[0], "CPRS - CH", "Goldman Sachs", 3, 11),
@@ -4051,7 +4051,7 @@ def test_mosers_layout_overflow_is_reported_in_pipeline_manifest(
         assert f"dropped {dropped_count} counterparty" in finding["message"]
         assert f"{slot_limit} slots" in finding["message"]
         assert warnings_by_sheet[sheet] == {
-            "code": "MOSERS_LAYOUT_OVERFLOW",
+            "code": MOSERS_LAYOUT_OVERFLOW,
             "message": finding["message"],
             "variant": "all_programs",
             "sheet": sheet,
