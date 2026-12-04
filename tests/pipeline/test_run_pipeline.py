@@ -5233,6 +5233,34 @@ def test_merge_historical_workbook_trims_drops_oldest_dated_rows_preserving_blan
     assert list(worksheet.values)[1:3] == [(None, None), note]
 
 
+def _build_38_month_historical_with_internal_blank_separator() -> (
+    tuple[Any, list[date], tuple[str, str]]
+):
+    from openpyxl import Workbook
+
+    worksheet = Workbook().active
+    worksheet.append(("Date", "Barclays"))
+    note = ("Source note", "Imported from prior workbook")
+    months: list[date] = []
+    for offset in range(38):
+        year, month = 2023 + offset // 12, 1 + offset % 12
+        months.append(date(year, month, calendar.monthrange(year, month)[1]))
+        if offset == 1:
+            worksheet.append((None, None))
+            worksheet.append(note)
+        worksheet.append((months[-1], float(offset)))
+    return worksheet, months, note
+
+
+def test_merge_historical_workbook_trims_legacy_contiguous_delete_overcounts_with_blank_separator() -> (
+    None
+):
+    """Interleaved note text made the legacy span delete drop only one month (37 remain)."""
+    legacy_worksheet, _, _ = _build_38_month_historical_with_internal_blank_separator()
+    _legacy_contiguous_trim_non_none_column_a(legacy_worksheet, header_row=1)
+    assert len(_historical_dated_row_pairs(legacy_worksheet)) == 37
+
+
 def test_merge_historical_workbook_trims_legacy_contiguous_delete_undercounts_with_footer() -> None:
     """Footer text in column A inflated the legacy count and left only 35 dated rows."""
     legacy_worksheet, _, _ = _build_38_month_historical_with_footer_row()
