@@ -99,6 +99,32 @@ def test_cash_override_messages_keep_their_specific_codes(message, code, severit
     ]
 
 
+def test_mosers_layout_overflow_structured_warning_maps_to_output_generation() -> None:
+    message = (
+        "MOSERS all_programs, sheet 'CPRS - CH', section marker 'Goldman Sachs' "
+        "dropped 3 counterparty row(s) because the template has 11 slots."
+    )
+    warning = {
+        "code": "MOSERS_LAYOUT_OVERFLOW",
+        "message": message,
+        "variant": "all_programs",
+        "sheet": "CPRS - CH",
+        "section_marker": "Goldman Sachs",
+        "dropped_count": 3,
+        "slot_limit": 11,
+    }
+    quality = build_data_quality([warning])
+    assert quality["overall_status"] == "warn"
+    assert quality["findings"] == [
+        {
+            "category": "output_generation",
+            "severity": "warn",
+            "code": "MOSERS_LAYOUT_OVERFLOW",
+            "message": message,
+        }
+    ]
+
+
 @pytest.mark.parametrize("code", ["CLASS_BREAKDOWN_FALLBACK", "CLASS_BREAKDOWN_CELL_COERCED"])
 @pytest.mark.parametrize("structured", [False, True])
 def test_class_breakdown_findings_are_always_warnings(code, structured) -> None:
