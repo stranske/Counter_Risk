@@ -22,6 +22,7 @@ import pytest
 
 import counter_risk.pipeline.run as run_module
 from counter_risk.config import ReconciliationConfig, WorkflowConfig
+from counter_risk.mosers.workbook_generation import MosersLayoutOverflow
 from counter_risk.parsers import parse_fcm_totals, parse_futures_detail
 from counter_risk.pipeline.data_quality import build_data_quality
 from counter_risk.pipeline.parsing_types import UnmappedCounterpartyError
@@ -3984,6 +3985,83 @@ def test_run_pipeline_generates_all_programs_mosers_from_raw_nisa_input(
     assert "Generated All Programs MOSERS workbook from raw NISA input" in manifest["warnings"]
 
 
+def test_mosers_layout_overflow_is_reported_in_pipeline_manifest(
+    tmp_path: Path, fake_pandas: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from openpyxl import load_workbook
+
+    fixtures = Path("tests/fixtures")
+    raw_nisa_path = tmp_path / "raw_with_overflow.xlsx"
+    raw_workbook = load_workbook(fixtures / "raw_nisa_all_programs.xlsx")
+    try:
+        raw_sheet = raw_workbook["Raw Data"]
+        stop_row = raw_sheet.max_row
+        raw_sheet.insert_rows(stop_row, amount=13)
+        for index in range(13):
+            raw_sheet[f"B{stop_row + index}"] = f"Extra Counterparty {index + 1}"
+            raw_sheet[f"K{stop_row + index}"] = 100.0
+        raw_workbook.save(raw_nisa_path)
+    finally:
+        raw_workbook.close()
+
+    config = WorkflowConfig(
+        as_of_date=date(2025, 12, 31),
+        raw_nisa_all_programs_xlsx=raw_nisa_path,
+        mosers_ex_trend_xlsx=fixtures
+        / "MOSERS Counterparty Risk Summary 12-31-2025 - Ex Trend.xlsx",
+        mosers_trend_xlsx=fixtures / "MOSERS Counterparty Risk Summary 12-31-2025 - Trend.xlsx",
+        hist_all_programs_3yr_xlsx=fixtures
+        / "Historical Counterparty Risk Graphs - All Programs 3 Year.xlsx",
+        hist_ex_llc_3yr_xlsx=fixtures / "Historical Counterparty Risk Graphs - ex LLC 3 Year.xlsx",
+        hist_llc_3yr_xlsx=fixtures / "Historical Counterparty Risk Graphs - LLC 3 Year.xlsx",
+        monthly_pptx=fixtures / "Monthly Counterparty Exposure Report.pptx",
+        output_root=tmp_path / "runs",
+    )
+    monkeypatch.setattr(run_module, "load_config", lambda _: config)
+    monkeypatch.setattr(run_module, "_collect_source_report_dates", lambda **_: [])
+    monkeypatch.setattr(run_module, "_collect_cprs_header_candidates", lambda **_: [])
+    monkeypatch.setattr(run_module, "_parse_inputs", lambda _: _minimal_parsed_by_variant())
+    monkeypatch.setattr(run_module, "_run_reconciliation_checks", lambda **_: {})
+    monkeypatch.setattr(run_module, "_update_historical_outputs", lambda **_: [])
+    monkeypatch.setattr(run_module, "_call_write_outputs", lambda **_: [])
+
+    run_dir = run_pipeline(tmp_path / "config.yml", output_dir=tmp_path / "run")
+
+    manifest = json.loads((run_dir / "manifest.json").read_text(encoding="utf-8"))
+    findings = [
+        finding
+        for finding in manifest["data_quality"]["findings"]
+        if finding["code"] == "MOSERS_LAYOUT_OVERFLOW"
+    ]
+    assert len(findings) == 2
+    warnings_by_sheet = {
+        warning["sheet"]: warning
+        for warning in manifest["warnings_structured"]
+        if warning.get("code") == "MOSERS_LAYOUT_OVERFLOW"
+    }
+    for finding, sheet, marker, dropped_count, slot_limit in (
+        (findings[0], "CPRS - CH", "Goldman Sachs", 3, 11),
+        (findings[1], "CPRS - FCM", "Total by Counterparty/ FCM", 2, 12),
+    ):
+        assert finding["severity"] == "warn"
+        assert finding["category"] == "output_generation"
+        assert "all_programs" in finding["message"]
+        assert sheet in finding["message"]
+        assert marker in finding["message"]
+        assert f"dropped {dropped_count} counterparty" in finding["message"]
+        assert f"{slot_limit} slots" in finding["message"]
+        assert warnings_by_sheet[sheet] == {
+            "code": "MOSERS_LAYOUT_OVERFLOW",
+            "message": finding["message"],
+            "variant": "all_programs",
+            "sheet": sheet,
+            "section_marker": marker,
+            "dropped_count": dropped_count,
+            "slot_limit": slot_limit,
+        }
+    assert manifest["data_quality"]["overall_status"] == "warn"
+
+
 def test_run_pipeline_generates_ex_trend_and_trend_mosers_from_raw_nisa_inputs(
     tmp_path: Path, fake_pandas: None, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -4127,7 +4205,11 @@ def test_prepare_runtime_config_generates_raw_nisa_mosers_output_at_pipeline_inp
     parser_contract_validation_calls: list[dict[str, Any]] = []
 
     def _fake_generate_mosers_workbook(
-        *, raw_nisa_path: Path, output_path: Path, as_of_date: date
+        *,
+        raw_nisa_path: Path,
+        output_path: Path,
+        as_of_date: date,
+        overflows: list[MosersLayoutOverflow],
     ) -> Path:
         generated_calls.append(
             {
@@ -4173,12 +4255,14 @@ def test_prepare_runtime_config_generates_raw_nisa_mosers_output_at_pipeline_inp
         output_root=tmp_path / "runs",
     )
     warnings: list[str] = []
+    mosers_warnings: list[dict[str, object]] = []
 
     runtime_config = run_module._prepare_runtime_config(
         config=config,
         run_dir=run_dir,
         as_of_date=date(2025, 12, 31),
         warnings=warnings,
+        mosers_warnings=mosers_warnings,
     )
 
     expected_canonical_paths = {
@@ -4233,6 +4317,7 @@ def test_prepare_runtime_config_generates_raw_nisa_mosers_output_at_pipeline_inp
     assert "Generated All Programs MOSERS workbook from raw NISA input" in warnings
     assert "Generated Ex Trend MOSERS workbook from raw NISA input" in warnings
     assert "Generated Trend MOSERS workbook from raw NISA input" in warnings
+    assert not mosers_warnings
 
 
 def test_validate_milestone_one_parser_contract_raises_when_generated_totals_columns_drift(

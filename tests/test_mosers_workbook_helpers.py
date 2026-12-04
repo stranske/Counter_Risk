@@ -52,13 +52,15 @@ def test_section_helpers_write_clear_and_reject_invalid_markers(worksheet: Any) 
     assert generation._resolve_section_bounds(
         worksheet=worksheet, section_marker="Totals", stop_markers=("Stop",)
     ) == (2, 3)
-    generation._write_totals_rows_by_marker(
+    overflow = generation._write_totals_rows_by_marker(
         worksheet=worksheet,
+        variant="all_programs",
         totals_rows=(_total(),),
         section_marker="Totals",
         stop_markers=("Stop",),
         field_mappings=mappings,
     )
+    assert overflow is None
     assert worksheet["C2"].value == "Alpha"
     assert worksheet["C3"].value is None
     generation._clear_totals_rows_by_marker(
@@ -76,6 +78,7 @@ def test_section_helpers_write_clear_and_reject_invalid_markers(worksheet: Any) 
     with pytest.raises(ValueError, match="Unable to resolve section marker"):
         generation._write_totals_rows_by_marker(
             worksheet=worksheet,
+            variant="all_programs",
             totals_rows=(),
             section_marker="Missing",
             stop_markers=("Stop",),
@@ -217,6 +220,8 @@ def test_variant_wrappers_delegate_with_expected_variant(
 
     monkeypatch.setattr(generation, "_generate_mosers_workbook_from_parser", fake_generate)
 
-    assert getattr(generation, function_name)("raw.xlsx") == "workbook"
+    overflows: list[generation.MosersLayoutOverflow] = []
+    assert getattr(generation, function_name)("raw.xlsx", overflows=overflows) == "workbook"
     assert captured["path"] == "raw.xlsx"
     assert captured["variant"] == variant
+    assert captured["overflows"] is overflows
