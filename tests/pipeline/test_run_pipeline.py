@@ -5171,6 +5171,39 @@ def _historical_dated_row_pairs(worksheet: Any, *, header_row: int = 1) -> list[
     return pairs
 
 
+def _legacy_contiguous_trim_non_none_column_a(
+    worksheet: Any, *, header_row: int = 1, window_months: int = 36
+) -> None:
+    """Pre-fix trim: count every non-empty column-A cell and delete one contiguous span."""
+    max_row = int(worksheet.max_row)
+    non_empty_col_a = [
+        row_index
+        for row_index in range(header_row + 1, max_row + 1)
+        if worksheet.cell(row=row_index, column=1).value is not None
+    ]
+    excess = len(non_empty_col_a) - window_months
+    if excess > 0:
+        worksheet.delete_rows(non_empty_col_a[0], excess)
+
+
+def _build_38_month_historical_with_footer_row(
+    *, footer_row: int = 45
+) -> tuple[Any, list[date], tuple[str, str]]:
+    from openpyxl import Workbook
+
+    worksheet = Workbook().active
+    worksheet.append(("Date", "Barclays"))
+    footer = ("End of history", "Reporting notes")
+    months: list[date] = []
+    for offset in range(38):
+        year, month = 2023 + offset // 12, 1 + offset % 12
+        months.append(date(year, month, calendar.monthrange(year, month)[1]))
+        worksheet.append((months[-1], float(offset)))
+    worksheet.cell(row=footer_row, column=1, value=footer[0])
+    worksheet.cell(row=footer_row, column=2, value=footer[1])
+    return worksheet, months, footer
+
+
 def test_merge_historical_workbook_trims_drops_oldest_dated_rows_preserving_blank_separator() -> (
     None
 ):
@@ -5200,21 +5233,24 @@ def test_merge_historical_workbook_trims_drops_oldest_dated_rows_preserving_blan
     assert list(worksheet.values)[1:3] == [(None, None), note]
 
 
-def test_merge_historical_workbook_trims_preserves_trailing_footer_row_index() -> None:
-    from openpyxl import Workbook
+def test_merge_historical_workbook_trims_legacy_contiguous_delete_undercounts_with_footer() -> None:
+    """Footer text in column A inflated the legacy count and left only 35 dated rows."""
+    legacy_worksheet, _, _ = _build_38_month_historical_with_footer_row()
+    _legacy_contiguous_trim_non_none_column_a(legacy_worksheet, header_row=1)
+    assert len(_historical_dated_row_pairs(legacy_worksheet)) == 35
 
-    worksheet = Workbook().active
-    worksheet.append(("Date", "Barclays"))
-    footer = ("End of history", "Reporting notes")
+    fixed_worksheet, months, footer = _build_38_month_historical_with_footer_row()
     footer_row = 45
+    run_module._trim_historical_sheet_to_rolling_window(worksheet=fixed_worksheet, header_row=1)
+    dated_pairs = _historical_dated_row_pairs(fixed_worksheet)
+    assert len(dated_pairs) == 36
+    assert dated_pairs[0][0] == months[2]
+    assert fixed_worksheet.cell(row=footer_row, column=1).value == footer[0]
 
-    months: list[date] = []
-    for offset in range(38):
-        year, month = 2023 + offset // 12, 1 + offset % 12
-        months.append(date(year, month, calendar.monthrange(year, month)[1]))
-        worksheet.append((months[-1], float(offset)))
-    worksheet.cell(row=footer_row, column=1, value=footer[0])
-    worksheet.cell(row=footer_row, column=2, value=footer[1])
+
+def test_merge_historical_workbook_trims_preserves_trailing_footer_row_index() -> None:
+    footer_row = 45
+    worksheet, _, footer = _build_38_month_historical_with_footer_row(footer_row=footer_row)
 
     run_module._trim_historical_sheet_to_rolling_window(worksheet=worksheet, header_row=1)
 
