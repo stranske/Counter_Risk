@@ -54,6 +54,24 @@ class _FakeWorkbook:
         self.closed = True
 
 
+def test_merge_historical_workbook_trims_find_header_skips_interleaved_column_a_notes() -> None:
+    """Header discovery must ignore blank separators and footer text before the date row."""
+    from openpyxl import Workbook
+
+    worksheet = Workbook().active
+    worksheet.append(("Workbook metadata",))
+    worksheet.append((None,))  # internal blank separator in column A
+    worksheet.append(("Source note",))
+    worksheet.append(("Date", "Barclays"))
+    worksheet.append((None,))
+    worksheet.append(("End of history",))
+
+    header_row = run_module._find_historical_header_row(worksheet=worksheet)
+
+    assert header_row == 4
+    assert run_module._normalize_header(worksheet.cell(row=header_row, column=1).value) == "date"
+
+
 @pytest.mark.parametrize(
     "preamble",
     [("metadata", "still metadata"), ("metadata", None, "Source note")],

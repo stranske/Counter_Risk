@@ -5294,7 +5294,9 @@ def test_merge_historical_workbook_trims_only_dated_rows_on_consecutive_appends(
 
         merged = load_workbook(workbook_path)
         try:
-            rows = list(merged["Total"].values)
+            total_sheet = merged["Total"]
+            rows = list(total_sheet.values)
+            assert len(_historical_dated_row_pairs(total_sheet)) == 36
         finally:
             merged.close()
 
