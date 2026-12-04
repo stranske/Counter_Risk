@@ -4633,6 +4633,9 @@ def _merge_historical_workbook(
                         "month(s) first, in chronological order, before appending this one."
                     )
             append_row = last_data_row + 1
+            inserted_append_row = _historical_row_has_content(worksheet, append_row)
+            if inserted_append_row:
+                worksheet.insert_rows(append_row)
             # Carry the prior row's formatting (date -> mmm-yy, values -> accounting)
             # down to the new row so appended rows match the workbook's conventions.
             _copy_row_presentation(
@@ -4705,7 +4708,9 @@ def _merge_historical_workbook(
                         value_cell.number_format = formatting_policy.notional_number_format
 
             updated_sheets.append(spec.sheet_name)
-            _trim_historical_sheet_to_rolling_window(worksheet=worksheet, header_row=header_row)
+            _trim_historical_sheet_to_rolling_window(
+                worksheet=worksheet, header_row=header_row, inserted_append_row=inserted_append_row
+            )
 
         if not updated_sheets:
             raise ValueError(
@@ -4878,8 +4883,19 @@ def _last_historical_data_row(*, worksheet: Any, header_row: int) -> int:
 _HISTORICAL_ROLLING_WINDOW_MONTHS = 36
 
 
+def _historical_row_has_content(worksheet: Any, row_index: int) -> bool:
+    return any(
+        worksheet.cell(row=row_index, column=column).value is not None
+        for column in range(1, worksheet.max_column + 1)
+    )
+
+
 def _trim_historical_sheet_to_rolling_window(
-    *, worksheet: Any, header_row: int, window_months: int = _HISTORICAL_ROLLING_WINDOW_MONTHS
+    *,
+    worksheet: Any,
+    header_row: int,
+    window_months: int = _HISTORICAL_ROLLING_WINDOW_MONTHS,
+    inserted_append_row: bool = False,
 ) -> None:
     """Keep only the most recent *window_months* dated rows.
 
@@ -4893,17 +4909,28 @@ def _trim_historical_sheet_to_rolling_window(
     automatically instead of relying on a separate manual housekeeping pass.
     """
 
+    max_row = _worksheet_max_row(worksheet, fallback=header_row)
     dated_rows = [
         row_index
-        for row_index in range(
-            header_row + 1,
-            _worksheet_max_row(worksheet, fallback=header_row) + 1,
-        )
-        if worksheet.cell(row=row_index, column=1).value is not None
+        for row_index in range(header_row + 1, max_row + 1)
+        if _coerce_historical_row_date(worksheet.cell(row=row_index, column=1).value) is not None
     ]
     excess = len(dated_rows) - window_months
-    if excess > 0:
-        worksheet.delete_rows(dated_rows[0], excess)
+    if excess <= 0:
+        return
+
+    # Offset the deletions below the data so footer cells stay at their original
+    # coordinates. An inserted append row already offsets one deletion.
+    first_trailing_row = dated_rows[-1] + 1
+    padding_rows = excess - int(inserted_append_row)
+    if padding_rows and any(
+        _historical_row_has_content(worksheet, row_index)
+        for row_index in range(first_trailing_row, max_row + 1)
+    ):
+        worksheet.insert_rows(first_trailing_row, padding_rows)
+
+    for row_index in reversed(dated_rows[:excess]):
+        worksheet.delete_rows(row_index)
 
 
 def _sha256_file(path: Path) -> str:
