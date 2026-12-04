@@ -7,7 +7,7 @@ Local acceptance command (issue #1307 / #1302):
 ``pytest tests/pipeline/test_run_pipeline.py -k merge_historical_workbook_trims \\
     tests/pipeline/test_historical_headers.py -q -m 'not slow'``
 
-Recorded on 2026-12-04: 10 passed in ~1.1s on merge commit ``ecc8b6d`` and on branch HEAD.
+Recorded on 2026-12-04: 10 passed in ~1.1s on branch HEAD and ~0.5s on merge commit ``ecc8b6d``.
 """
 
 from __future__ import annotations
@@ -15,6 +15,7 @@ from __future__ import annotations
 import json
 import os
 import subprocess
+import tempfile
 import time
 from pathlib import Path
 
@@ -128,6 +129,57 @@ def test_historical_trim_acceptance_pytest_command_exits_under_budget() -> None:
     elapsed = time.monotonic() - started
     assert completed.returncode == 0, completed.stderr or completed.stdout
     assert elapsed < ISSUE_1305_MERGE_MAX_SECONDS
+
+
+def test_historical_trim_acceptance_pytest_passes_on_issue_1305_merge_commit() -> None:
+    shallow = subprocess.run(
+        ["git", "rev-parse", "--is-shallow-repository"],
+        cwd=_REPO_ROOT,
+        check=True,
+        capture_output=True,
+        text=True,
+    ).stdout.strip()
+    if shallow == "true":
+        pytest.skip("shallow clone cannot add a detached worktree at the merge commit")
+    if (
+        subprocess.run(
+            ["git", "cat-file", "-e", ISSUE_1305_MERGE_COMMIT],
+            cwd=_REPO_ROOT,
+            check=False,
+        ).returncode
+        != 0
+    ):
+        pytest.skip("PR #1305 merge commit is not available locally")
+
+    worktree = tempfile.mkdtemp(prefix="counter-risk-1307-merge-")
+    try:
+        added = subprocess.run(
+            ["git", "worktree", "add", "--detach", worktree, ISSUE_1305_MERGE_COMMIT],
+            cwd=_REPO_ROOT,
+            check=False,
+            capture_output=True,
+            text=True,
+        )
+        assert added.returncode == 0, added.stderr
+        started = time.monotonic()
+        completed = subprocess.run(
+            ["pytest", *HISTORICAL_TRIM_ACCEPTANCE_PYTEST_ARGS, "-m", "not slow"],
+            cwd=worktree,
+            check=False,
+            capture_output=True,
+            text=True,
+        )
+        elapsed = time.monotonic() - started
+        assert completed.returncode == 0, completed.stderr or completed.stdout
+        assert elapsed < ISSUE_1305_MERGE_MAX_SECONDS
+    finally:
+        subprocess.run(
+            ["git", "worktree", "remove", "--force", worktree],
+            cwd=_REPO_ROOT,
+            check=False,
+            capture_output=True,
+            text=True,
+        )
 
 
 @pytest.mark.parametrize("category", sorted(HISTORICAL_TRIM_ACCEPTANCE_CASES))
