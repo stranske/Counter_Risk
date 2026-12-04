@@ -16,7 +16,7 @@ import sys
 import tempfile
 import time
 from collections.abc import Callable, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
 from datetime import date, datetime
 from enum import StrEnum
 from pathlib import Path
@@ -51,6 +51,7 @@ from counter_risk.dates import (
 )
 from counter_risk.formatting import normalize_formatting_profile, resolve_formatting_policy
 from counter_risk.limits_config import load_limits_config
+from counter_risk.mosers.workbook_generation import MosersLayoutOverflow
 from counter_risk.normalize import (
     canonicalize_name,
     normalize_clearing_house,
@@ -81,7 +82,7 @@ from counter_risk.parsers.repo_cash_sources import (
     load_repo_cash_overrides_csv,
     load_repo_cash_structured_source,
 )
-from counter_risk.pipeline.data_quality import build_data_quality
+from counter_risk.pipeline.data_quality import MOSERS_LAYOUT_OVERFLOW, build_data_quality
 from counter_risk.pipeline.evidence import top_exposure_evidence
 from counter_risk.pipeline.manifest import ManifestBuilder
 from counter_risk.pipeline.parsing_types import (
@@ -104,6 +105,7 @@ from counter_risk.pipeline.run_folder_outputs import (
     build_run_folder_readme_content,
 )
 from counter_risk.pipeline.time_utils import utc_now_isoformat
+from counter_risk.pipeline.warnings import WarningRecord
 from counter_risk.ppt.pptx_postprocess import (
     list_external_relationship_targets,
     scrub_external_relationships_from_pptx,
@@ -535,6 +537,7 @@ def run_pipeline(
         warnings.append(_date_resolution_fallback_warning(as_of_date_resolution.source))
     resolved_formatting_profile = normalize_formatting_profile(formatting_profile)
     _append_missing_inputs_warnings(missing_inputs=missing_inputs, warnings=warnings)
+    mosers_warnings: list[WarningRecord] = []
     runtime_config = config
     parse_stage_started_at = time.perf_counter()
     try:
@@ -543,6 +546,7 @@ def run_pipeline(
             run_dir=run_dir,
             as_of_date=as_of_date,
             warnings=warnings,
+            mosers_warnings=mosers_warnings,
         )
         parsed_by_variant = _parse_inputs(_resolve_input_paths(runtime_config))
         repo_cash_summary = _apply_daily_holdings_repo_cash(
@@ -723,13 +727,14 @@ def run_pipeline(
     if limit_breaches.csv_path is not None:
         output_paths.append(limit_breaches.csv_path)
 
+    manifest_warnings: list[str | WarningRecord] = [*warnings, *mosers_warnings]
     artifact_stage_started_at = time.perf_counter()
     try:
         langsmith_fleet_path = _write_langsmith_fleet_artifact(
             run_dir=run_dir,
             as_of_date=as_of_date,
             output_paths=output_paths,
-            warnings=warnings,
+            warnings=manifest_warnings,
             concentration_metrics_records=concentration_metrics_records,
             risk_proxy_summary=risk_proxy_summary,
             limit_breach_summary=limit_breach_summary,
@@ -775,7 +780,7 @@ def run_pipeline(
             output_paths=output_paths_for_manifest,
             top_exposures=top_exposures,
             top_changes_per_variant=top_changes_per_variant,
-            warnings=warnings,
+            warnings=manifest_warnings,
             unmatched_mappings=reconciliation_outcome.get("unmatched_mappings"),
             missing_inputs=missing_inputs,
             reconciliation_results=reconciliation_outcome.get("reconciliation_results"),
@@ -806,7 +811,7 @@ def _write_langsmith_fleet_artifact(
     run_dir: Path,
     as_of_date: date,
     output_paths: Sequence[Path],
-    warnings: Sequence[str],
+    warnings: Sequence[str | WarningRecord],
     concentration_metrics_records: Sequence[Mapping[str, Any]],
     risk_proxy_summary: Mapping[str, Any],
     limit_breach_summary: Mapping[str, Any],
@@ -1773,6 +1778,7 @@ def _prepare_runtime_config(
     run_dir: Path,
     as_of_date: date,
     warnings: list[str],
+    mosers_warnings: list[WarningRecord],
 ) -> WorkflowConfig:
     updates: dict[str, Path] = {}
     generation_specs: tuple[
@@ -1812,16 +1818,30 @@ def _prepare_runtime_config(
         if raw_nisa_path is None:
             continue
         canonical_mosers_path = run_dir / canonical_filename
+        overflows: list[MosersLayoutOverflow] = []
         generator(
             raw_nisa_path=raw_nisa_path,
             output_path=canonical_mosers_path,
             as_of_date=as_of_date,
+            overflows=overflows,
         )
         _validate_milestone_one_parser_contract(
             workbook_path=canonical_mosers_path,
             variant=variant,
         )
         warnings.append(warning)
+        for overflow in overflows:
+            mosers_warnings.append(
+                {
+                    "code": MOSERS_LAYOUT_OVERFLOW,
+                    "message": (
+                        f"MOSERS {overflow.variant}, sheet {overflow.sheet!r}, section marker "
+                        f"{overflow.section_marker!r} dropped {overflow.dropped_count} "
+                        f"counterparty row(s) because the template has {overflow.slot_limit} slots."
+                    ),
+                    **asdict(overflow),
+                }
+            )
         updates[f"mosers_{variant}_xlsx"] = canonical_mosers_path
 
     if not updates:

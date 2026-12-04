@@ -2,11 +2,11 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable
 from datetime import date, datetime
 from pathlib import Path
 from typing import Protocol
 
+from counter_risk.mosers.workbook_generation import MosersLayoutOverflow
 from counter_risk.mosers.workbook_generation import (
     generate_mosers_workbook as _generate_mosers_workbook_in_memory,
 )
@@ -28,6 +28,12 @@ class _WorkbookLike(Protocol):
     def close(self) -> None: ...
 
     def __getitem__(self, key: str) -> _WorksheetLike: ...
+
+
+class _WorkbookGenerator(Protocol):
+    def __call__(
+        self, raw_nisa_path: str | Path, *, overflows: list[MosersLayoutOverflow] | None
+    ) -> _WorkbookLike: ...
 
 
 _CPRS_CH_SHEET = "CPRS - CH"
@@ -64,6 +70,7 @@ def generate_mosers_workbook(
     raw_nisa_path: str | Path,
     output_path: str | Path,
     as_of_date: object | None = None,
+    overflows: list[MosersLayoutOverflow] | None = None,
 ) -> Path:
     """Create a new MOSERS workbook file from raw NISA All Programs input."""
 
@@ -71,6 +78,7 @@ def generate_mosers_workbook(
         raw_nisa_path=raw_nisa_path,
         output_path=output_path,
         as_of_date=as_of_date,
+        overflows=overflows,
         generator=_generate_mosers_workbook_in_memory,
     )
 
@@ -80,6 +88,7 @@ def generate_mosers_workbook_ex_trend(
     raw_nisa_path: str | Path,
     output_path: str | Path,
     as_of_date: object | None = None,
+    overflows: list[MosersLayoutOverflow] | None = None,
 ) -> Path:
     """Create a new MOSERS workbook file from raw NISA Ex Trend input."""
 
@@ -87,6 +96,7 @@ def generate_mosers_workbook_ex_trend(
         raw_nisa_path=raw_nisa_path,
         output_path=output_path,
         as_of_date=as_of_date,
+        overflows=overflows,
         generator=_generate_mosers_workbook_ex_trend_in_memory,
     )
 
@@ -96,6 +106,7 @@ def generate_mosers_workbook_trend(
     raw_nisa_path: str | Path,
     output_path: str | Path,
     as_of_date: object | None = None,
+    overflows: list[MosersLayoutOverflow] | None = None,
 ) -> Path:
     """Create a new MOSERS workbook file from raw NISA Trend input."""
 
@@ -103,6 +114,7 @@ def generate_mosers_workbook_trend(
         raw_nisa_path=raw_nisa_path,
         output_path=output_path,
         as_of_date=as_of_date,
+        overflows=overflows,
         generator=_generate_mosers_workbook_trend_in_memory,
     )
 
@@ -112,13 +124,14 @@ def _generate_and_save_mosers_workbook(
     raw_nisa_path: str | Path,
     output_path: str | Path,
     as_of_date: object | None,
-    generator: Callable[[str | Path], _WorkbookLike],
+    overflows: list[MosersLayoutOverflow] | None,
+    generator: _WorkbookGenerator,
 ) -> Path:
     destination = Path(output_path)
     if destination.suffix.lower() != ".xlsx":
         raise ValueError(f"output_path must point to an .xlsx file: {destination}")
 
-    workbook = generator(raw_nisa_path)
+    workbook = generator(raw_nisa_path, overflows=overflows)
     resolved_as_of_date = _coerce_as_of_date(as_of_date)
     if resolved_as_of_date is not None:
         _stamp_as_of_date_on_workbook(workbook, resolved_as_of_date)

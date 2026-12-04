@@ -2,7 +2,11 @@
 
 import pytest
 
-from counter_risk.pipeline.data_quality import _build_counts, build_data_quality
+from counter_risk.pipeline.data_quality import (
+    MOSERS_LAYOUT_OVERFLOW,
+    _build_counts,
+    build_data_quality,
+)
 
 
 @pytest.mark.parametrize(
@@ -96,6 +100,32 @@ def test_cash_override_messages_keep_their_specific_codes(message, code, severit
     quality = build_data_quality([message])
     assert quality["findings"] == [
         {"category": "cash", "severity": severity, "code": code, "message": message}
+    ]
+
+
+def test_mosers_layout_overflow_structured_warning_maps_to_output_generation() -> None:
+    message = (
+        "MOSERS all_programs, sheet 'CPRS - CH', section marker 'Goldman Sachs' "
+        "dropped 3 counterparty row(s) because the template has 11 slots."
+    )
+    warning = {
+        "code": MOSERS_LAYOUT_OVERFLOW,
+        "message": message,
+        "variant": "all_programs",
+        "sheet": "CPRS - CH",
+        "section_marker": "Goldman Sachs",
+        "dropped_count": 3,
+        "slot_limit": 11,
+    }
+    quality = build_data_quality([warning])
+    assert quality["overall_status"] == "warn"
+    assert quality["findings"] == [
+        {
+            "category": "output_generation",
+            "severity": "warn",
+            "code": MOSERS_LAYOUT_OVERFLOW,
+            "message": message,
+        }
     ]
 
 
