@@ -217,7 +217,7 @@ tomlkit==0.14.0
     # via counter-risk (pyproject.toml)
 tqdm==4.68.4
     # via openai
-types-pyyaml==6.0.12.20260724
+types-pyyaml==6.0.12.20261122
     # via counter-risk (pyproject.toml)
 typing-extensions==4.15.0
     # via
