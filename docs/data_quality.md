@@ -23,12 +23,16 @@ Use existing categories when possible. The categories currently emitted by `buil
 - `limits` — limit breaches.
 - `cash` — repo-cash sourcing, overrides, and limit findings.
 - `ppt` — PPT generation status.
-- `output_generation` — output generation skipped or failed.
+- `output_generation` — output generation skipped or failed, or MOSERS workbook rows dropped because input exceeded template slot capacity (`MOSERS_LAYOUT_OVERFLOW`).
 - `data_validation` — invalid or missing notionals/descriptions.
 - `date` — missing date header or fallback date resolution.
 - `pipeline` — default category, including the `NO_FINDINGS` placeholder.
 
 If a check already emits a pipeline warning, make sure `build_data_quality()` can classify the warning by code. If the check has richer context, pass that context into `ManifestBuilder.build()` so the manifest and summary can include counts and recommended actions without parsing free text.
+
+## MOSERS template slot overflow
+
+MOSERS workbook templates expose a fixed number of counterparty slots per section. When parsed input has more rows than a section allows, generation still writes only the slots the template supports (`truncate_to_layout`) and records a structured warning with code `MOSERS_LAYOUT_OVERFLOW`, category `output_generation`, and severity `warn`. Findings name the MOSERS variant, worksheet, section marker, how many counterparty rows were dropped, and the slot limit. Operators should treat a yellow run with this finding like other output-generation warnings: open `DATA_QUALITY_SUMMARY.txt`, confirm which counterparties were omitted from the delivered workbook, and do not send the package until the truncation is acceptable or inputs/templates are corrected.
 
 ## Operator Surfaces
 

@@ -10,6 +10,7 @@ import pytest
 
 from counter_risk.mosers import workbook_generation as workbook_generation_module
 from counter_risk.mosers.workbook_generation import (
+    MosersLayoutOverflow,
     generate_mosers_workbook,
     generate_mosers_workbook_ex_trend,
     generate_mosers_workbook_trend,
@@ -170,7 +171,7 @@ def test_generate_mosers_workbook_truncates_values_to_documented_layout_slots() 
             notional_change=0.0,
             annualized_volatility=100.0 + float(index),
         )
-        for index in range(14)
+        for index in range(18)
     )
     parsed = NisaAllProgramsData(
         ch_rows=(
@@ -191,8 +192,9 @@ def test_generate_mosers_workbook_truncates_values_to_documented_layout_slots() 
         totals_rows=totals_rows,
     )
 
+    overflows: list[MosersLayoutOverflow] = []
     workbook = workbook_generation_module._generate_mosers_workbook_from_parser(
-        "ignored.xlsx", parser=lambda _path: parsed
+        "ignored.xlsx", parser=lambda _path: parsed, overflows=overflows
     )
     try:
         worksheet = workbook["CPRS - CH"]
@@ -201,14 +203,31 @@ def test_generate_mosers_workbook_truncates_values_to_documented_layout_slots() 
         assert _read_column_values(worksheet, "D", section_start, section_end) == [
             row.annualized_volatility for row in totals_rows[:slot_count]
         ]
+        assert overflows == [
+            MosersLayoutOverflow("all_programs", "CPRS - CH", "Goldman Sachs", 7, 11),
+            MosersLayoutOverflow(
+                "all_programs", "CPRS - CH", "Total by Counterparty/Clearing House", 1, 17
+            ),
+            MosersLayoutOverflow("all_programs", "CPRS - FCM", "Total by Counterparty/ FCM", 6, 12),
+        ]
+        for overflow in overflows[1:]:
+            totals_sheet = workbook[overflow.sheet]
+            first_row = _find_marker_row(totals_sheet, overflow.section_marker) + 1
+            assert _read_column_values(
+                totals_sheet, "C", first_row, first_row + overflow.slot_limit - 1
+            ) == [row.counterparty for row in totals_rows[: overflow.slot_limit]]
     finally:
         workbook.close()
 
 
 def test_generate_mosers_workbook_clears_unused_totals_slots_in_ch_and_fcm_sections() -> None:
     parsed = parse_nisa_all_programs(Path("tests/fixtures/raw_nisa_all_programs.xlsx"))
-    workbook = generate_mosers_workbook(Path("tests/fixtures/raw_nisa_all_programs.xlsx"))
+    overflows: list[MosersLayoutOverflow] = []
+    workbook = generate_mosers_workbook(
+        Path("tests/fixtures/raw_nisa_all_programs.xlsx"), overflows=overflows
+    )
     try:
+        assert not overflows
         for sheet_name, marker, stop_markers in (
             (
                 "CPRS - CH",

@@ -26,6 +26,7 @@ type Worksheet = Any
 
 __all__ = [
     "MosersAllProgramsOutputStructure",
+    "MosersLayoutOverflow",
     "generate_mosers_workbook",
     "generate_mosers_workbook_ex_trend",
     "generate_mosers_workbook_trend",
@@ -84,6 +85,17 @@ class MosersAllProgramsTransformationScope:
     cprs_ch_transforms: tuple[MosersColumnTransform, ...]
     overflow_policy: str
     underflow_policy: str
+
+
+@dataclass(frozen=True)
+class MosersLayoutOverflow:
+    """Source rows omitted from a fixed-size MOSERS workbook section."""
+
+    variant: str
+    sheet: str
+    section_marker: str
+    dropped_count: int
+    slot_limit: int
 
 
 @dataclass(frozen=True)
@@ -234,12 +246,15 @@ def get_mosers_plug_values_mapping_requirements() -> MosersPlugValuesMappingRequ
     )
 
 
-def generate_mosers_workbook(raw_nisa_path: str | Path) -> Workbook:
+def generate_mosers_workbook(
+    raw_nisa_path: str | Path, *, overflows: list[MosersLayoutOverflow] | None = None
+) -> Workbook:
     """Generate a populated MOSERS workbook from raw NISA input.
 
     The internal MOSERS template workbook is loaded from package resources,
     parsed NISA values are written to fixed target cells/ranges, and the
     populated openpyxl workbook is returned without writing it to disk.
+    If supplied, ``overflows`` receives the sections that dropped input rows.
     """
 
     return _generate_mosers_workbook_from_parser(
@@ -248,11 +263,14 @@ def generate_mosers_workbook(raw_nisa_path: str | Path) -> Workbook:
         structure=get_mosers_all_programs_output_structure(),
         transformation_scope=get_mosers_all_programs_transformation_scope(),
         variant="all_programs",
+        overflows=overflows,
     )
 
 
-def generate_mosers_workbook_ex_trend(raw_nisa_path: str | Path) -> Workbook:
-    """Generate a populated MOSERS workbook from raw NISA Ex Trend input."""
+def generate_mosers_workbook_ex_trend(
+    raw_nisa_path: str | Path, *, overflows: list[MosersLayoutOverflow] | None = None
+) -> Workbook:
+    """Generate a MOSERS workbook from Ex Trend input and optionally collect overflows."""
 
     return _generate_mosers_workbook_from_parser(
         raw_nisa_path,
@@ -260,11 +278,14 @@ def generate_mosers_workbook_ex_trend(raw_nisa_path: str | Path) -> Workbook:
         structure=get_mosers_ex_trend_output_structure(),
         transformation_scope=get_mosers_ex_trend_transformation_scope(),
         variant="ex_trend",
+        overflows=overflows,
     )
 
 
-def generate_mosers_workbook_trend(raw_nisa_path: str | Path) -> Workbook:
-    """Generate a populated MOSERS workbook from raw NISA Trend input."""
+def generate_mosers_workbook_trend(
+    raw_nisa_path: str | Path, *, overflows: list[MosersLayoutOverflow] | None = None
+) -> Workbook:
+    """Generate a MOSERS workbook from Trend input and optionally collect overflows."""
 
     return _generate_mosers_workbook_from_parser(
         raw_nisa_path,
@@ -272,6 +293,7 @@ def generate_mosers_workbook_trend(raw_nisa_path: str | Path) -> Workbook:
         structure=get_mosers_trend_output_structure(),
         transformation_scope=get_mosers_trend_transformation_scope(),
         variant="trend",
+        overflows=overflows,
     )
 
 
@@ -282,6 +304,7 @@ def _generate_mosers_workbook_from_parser(
     structure: MosersAllProgramsOutputStructure | None = None,
     transformation_scope: MosersAllProgramsTransformationScope | None = None,
     variant: str = "all_programs",
+    overflows: list[MosersLayoutOverflow] | None = None,
 ) -> Workbook:
     resolved_structure = structure or get_mosers_all_programs_output_structure()
     resolved_transformation_scope = (
@@ -314,28 +337,37 @@ def _generate_mosers_workbook_from_parser(
             for transform in resolved_transformation_scope.cprs_ch_transforms
         },
     )
+    # Both metric columns write the same input rows to the same section.
+    section_overflows: dict[MosersLayoutOverflow, None] = {}
     for transform in resolved_transformation_scope.cprs_ch_transforms:
         target_column = resolved_metric_columns.get(
             transform.source_metric, transform.target_column
         )
-        _write_vertical_values(
+        overflow = _write_vertical_values(
             worksheet=worksheet,
+            variant=variant,
+            section_marker=_CH_METRIC_START_MARKER,
             column_letter=target_column,
             start_row=metric_start_row,
             end_row=metric_end_row,
             values=_build_totals_metric_values(parsed.totals_rows, transform.source_metric),
         )
+        if overflow is not None:
+            section_overflows[overflow] = None
 
     plug_values_requirements = get_mosers_plug_values_mapping_requirements()
     for structure_mapping in plug_values_requirements.structure_mappings:
         if variant in structure_mapping.applicable_variants:
-            _write_totals_rows_by_marker(
+            overflow = _write_totals_rows_by_marker(
                 worksheet=workbook[structure_mapping.target_sheet],
+                variant=variant,
                 totals_rows=parsed.totals_rows,
                 section_marker=structure_mapping.section_marker,
                 stop_markers=structure_mapping.stop_markers,
                 field_mappings=structure_mapping.field_mappings,
             )
+            if overflow is not None:
+                section_overflows[overflow] = None
         else:
             _clear_totals_rows_by_marker(
                 worksheet=workbook[structure_mapping.target_sheet],
@@ -344,6 +376,8 @@ def _generate_mosers_workbook_from_parser(
                 field_mappings=structure_mapping.field_mappings,
             )
 
+    if overflows is not None:
+        overflows.extend(section_overflows)
     return workbook
 
 
@@ -367,27 +401,37 @@ def _build_totals_metric_values(
 def _write_vertical_values(
     *,
     worksheet: Worksheet,
+    variant: str,
+    section_marker: str,
     column_letter: str,
     start_row: int,
     end_row: int,
     values: list[float],
-) -> None:
+) -> MosersLayoutOverflow | None:
     """Write values into a fixed row range and clear remaining cells."""
     total_slots = (end_row - start_row) + 1
     for index in range(total_slots):
         row_number = start_row + index
         cell = f"{column_letter}{row_number}"
         worksheet[cell] = values[index] if index < len(values) else None
+    return _describe_overflow(
+        variant=variant,
+        sheet=worksheet.title,
+        section_marker=section_marker,
+        row_count=len(values),
+        slot_limit=total_slots,
+    )
 
 
 def _write_totals_rows_by_marker(
     *,
     worksheet: Worksheet,
+    variant: str,
     totals_rows: tuple[NisaTotalsRow, ...],
     section_marker: str,
     stop_markers: tuple[str, ...],
     field_mappings: tuple[MosersPlugValueFieldMapping, ...],
-) -> None:
+) -> MosersLayoutOverflow | None:
     section_bounds = _resolve_section_bounds(
         worksheet=worksheet,
         section_marker=section_marker,
@@ -413,6 +457,27 @@ def _write_totals_rows_by_marker(
         _clear_totals_row_values(
             worksheet=worksheet, row_number=row_number, field_mappings=field_mappings
         )
+    return _describe_overflow(
+        variant=variant,
+        sheet=worksheet.title,
+        section_marker=section_marker,
+        row_count=len(totals_rows),
+        slot_limit=total_slots,
+    )
+
+
+def _describe_overflow(
+    *, variant: str, sheet: str, section_marker: str, row_count: int, slot_limit: int
+) -> MosersLayoutOverflow | None:
+    if row_count <= slot_limit:
+        return None
+    return MosersLayoutOverflow(
+        variant=variant,
+        sheet=sheet,
+        section_marker=section_marker,
+        dropped_count=row_count - slot_limit,
+        slot_limit=slot_limit,
+    )
 
 
 def _clear_totals_rows_by_marker(
