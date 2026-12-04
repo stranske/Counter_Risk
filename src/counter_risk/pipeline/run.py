@@ -1051,7 +1051,7 @@ def _extract_header_text_lines(
             return []
         worksheet = workbook[sheet_name or workbook.sheetnames[0]]
         lines: list[str] = []
-        for row in range(1, min(int(worksheet.max_row), max_rows) + 1):
+        for row in range(1, _header_scan_max_row(worksheet, max_rows=max_rows) + 1):
             pieces: list[str] = []
             for col in range(1, max_cols + 1):
                 value = worksheet.cell(row=row, column=col).value
@@ -1068,6 +1068,13 @@ def _extract_header_text_lines(
     finally:
         if workbook is not None:
             workbook.close()
+
+
+def _header_scan_max_row(worksheet: Any, *, max_rows: int) -> int:
+    """Use the header limit when the read-only sheet omits dimension metadata."""
+    max_row = worksheet.max_row
+    # Calculating dimensions would scan worksheet body rows.
+    return max_rows if max_row is None else min(max_row, max_rows)
 
 
 def _resolve_input_paths(config: WorkflowConfig) -> dict[str, Path]:

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import builtins
+from io import BytesIO
 from pathlib import Path
 from zipfile import ZipFile
 
@@ -11,7 +12,7 @@ import pytest
 from counter_risk.pipeline import run as run_module
 
 
-def _workbook(path: Path) -> None:
+def _workbook(path: Path | BytesIO) -> None:
     import openpyxl
 
     book = openpyxl.Workbook()
@@ -23,7 +24,7 @@ def _workbook(path: Path) -> None:
     book.close()
 
 
-def _track_reader(monkeypatch: pytest.MonkeyPatch, path: Path):
+def _track_reader(monkeypatch: pytest.MonkeyPatch, path: Path | BytesIO):
     import openpyxl
 
     book = openpyxl.load_workbook(path, read_only=True, data_only=True)
@@ -49,6 +50,32 @@ def test_header_extraction_bounds_rows_columns_and_closes_reader(
     assert run_module._extract_header_text_lines(path, max_rows=2, max_cols=4) == ["CPRS 42"]
     assert closed == [True]
     assert book._archive.fp is None
+
+
+def test_dimensionless_header_matches_control_and_closes_readers(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, strip_worksheet_dimensions
+) -> None:
+    from openpyxl import Workbook
+
+    source = BytesIO()
+    workbook = Workbook()
+    sheet = workbook.active
+    sheet["F15"] = "Report Date: 2026-01-31"
+    sheet["G15"] = "outside columns"
+    sheet["A16"] = "outside rows"
+    workbook.save(source)
+    workbook.close()
+    original = source.getvalue()
+    results = []
+    for content, max_row in ((original, 16), (strip_worksheet_dimensions(original), None)):
+        with monkeypatch.context() as patch:
+            book, closed = _track_reader(patch, BytesIO(content))
+            assert book[book.sheetnames[0]].max_row == max_row
+            results.append(run_module._extract_header_text_lines(tmp_path / "headers.xlsx"))
+            assert closed == [True]
+            assert book._archive.fp is None
+
+    assert results == [["Report Date: 2026-01-31"], ["Report Date: 2026-01-31"]]
 
 
 @pytest.mark.parametrize("error", [ModuleNotFoundError, RuntimeError], ids=["missing", "broken"])
