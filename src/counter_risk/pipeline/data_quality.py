@@ -46,7 +46,7 @@ _SEVERITY_BY_CODE: dict[str, Severity] = {
     "REPO_CASH_APPLIED_TO_TOTALS": "info",
     "OUTPUT_GENERATION_SKIPPED": "warn",
     "OUTPUT_GENERATION_FAILED": "fail",
-    MOSERS_LAYOUT_OVERFLOW: "warn",
+    MOSERS_LAYOUT_OVERFLOW: "warn",  # MOSERS template layout overflow (truncate_to_layout)
 }
 _CATEGORY_BY_CODE: dict[str, str] = {
     "NO_FINDINGS": "pipeline",
@@ -85,7 +85,7 @@ _CATEGORY_BY_CODE: dict[str, str] = {
     "REPO_CASH_APPLIED_TO_TOTALS": "cash",
     "OUTPUT_GENERATION_SKIPPED": "output_generation",
     "OUTPUT_GENERATION_FAILED": "output_generation",
-    MOSERS_LAYOUT_OVERFLOW: "output_generation",
+    MOSERS_LAYOUT_OVERFLOW: "output_generation",  # MOSERS template layout overflow
 }
 
 
