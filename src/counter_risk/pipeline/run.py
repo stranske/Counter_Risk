@@ -4919,6 +4919,11 @@ def _trim_historical_sheet_to_rolling_window(
     if excess <= 0:
         return
 
+    # Delete only the oldest dated row indices (bottom-up) so internal blank
+    # separators and non-date footer labels outside ``dated_rows`` are untouched.
+    # A single contiguous delete from the first non-empty column-A cell removed
+    # separators/footers from the count and dropped the wrong months.
+
     # Offset the deletions below the data so footer cells stay at their original
     # coordinates. An inserted append row already offsets one deletion.
     first_trailing_row = dated_rows[-1] + 1
