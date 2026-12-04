@@ -54,18 +54,44 @@ class _FakeWorkbook:
         self.closed = True
 
 
+def test_merge_historical_workbook_trims_find_header_skips_interleaved_column_a_notes() -> None:
+    """Header discovery must ignore blank separators and footer text before the date row."""
+    from openpyxl import Workbook
+
+    worksheet = Workbook().active
+    worksheet.append(("Workbook metadata",))
+    worksheet.append((None,))  # internal blank separator in column A
+    worksheet.append(("Source note",))
+    worksheet.append(("Date", "Barclays"))
+    worksheet.append((None,))
+    worksheet.append(("End of history",))
+
+    header_row = run_module._find_historical_header_row(worksheet=worksheet)
+
+    assert header_row == 4
+    assert run_module._normalize_header(worksheet.cell(row=header_row, column=1).value) == "date"
+
+
+@pytest.mark.parametrize(
+    "preamble",
+    [("metadata", "still metadata"), ("metadata", None, "Source note")],
+    ids=["metadata", "metadata-with-separator"],
+)
 def test_extract_historical_series_headers_uses_detected_header_row(
-    monkeypatch: pytest.MonkeyPatch,
+    monkeypatch: pytest.MonkeyPatch, preamble: tuple[str | None, ...]
 ) -> None:
     ignored_sheet = _FakeWorksheet("Ignored")
     ignored_sheet.set_value(1, 1, "Not a date header")
 
     target_sheet = _FakeWorksheet("Totals")
-    target_sheet.set_value(1, 1, "metadata")
-    target_sheet.set_value(2, 1, "still metadata")
-    target_sheet.set_value(3, 1, "  As Of   Date ")
-    target_sheet.set_value(3, 2, "Series A")
-    target_sheet.set_value(3, 3, "Series B")
+    for row, value in enumerate(preamble, start=1):
+        target_sheet.set_value(row, 1, value)
+    header_row = len(preamble) + 1
+    target_sheet.set_value(header_row, 1, "  As Of   Date ")
+    target_sheet.set_value(header_row, 2, "Series A")
+    target_sheet.set_value(header_row, 3, "Series B")
+    target_sheet.set_value(header_row + 1, 1, "2026-01-31")
+    target_sheet.set_value(header_row + 2, 1, "End of history")
 
     workbook = _FakeWorkbook({"Ignored": ignored_sheet, "Totals": target_sheet})
     monkeypatch.setitem(
