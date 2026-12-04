@@ -141,8 +141,15 @@ def test_first_variant_config_mismatch_is_advisory(date_run, tmp_path):
     assert calls == ["history", "publication"]  # disabled stages are safe no-ops in diagnostics
 
 
-def test_matching_sources_have_no_conflict_finding(date_run, tmp_path):
+def test_matching_sources_have_no_conflict_finding(date_run, tmp_path, strip_worksheet_dimensions):
     config, _ = date_run
+    control = pipeline._collect_source_report_dates(config=config)
+    assert [source["status"] for source in control] == ["identified"] * 3
+    for source in control:
+        path = Path(source["path"])
+        path.write_bytes(strip_worksheet_dimensions(path.read_bytes()))
+    assert pipeline._collect_source_report_dates(config=config) == control
+
     _, manifest, comparison = _manifest(config, tmp_path)
     assert comparison["status"] == "consistent"
     assert comparison["has_conflict"] is False
@@ -336,8 +343,11 @@ def test_unset_config_inferred_mismatch_override_reaches_final_stages(date_run, 
 
 
 @pytest.mark.parametrize("mode", ["strict", "history", "publication", "distribution", "pdf"])
+@pytest.mark.parametrize(
+    "source_case", ["configured", "dimensionless-configured", "dimensionless-effective"]
+)
 def test_strict_or_final_conflict_exits_with_diagnostics_before_side_effects(
-    date_run, tmp_path, mode
+    date_run, tmp_path, mode, source_case, strip_worksheet_dimensions
 ):
     config, calls = date_run
     updates = {
@@ -350,7 +360,19 @@ def test_strict_or_final_conflict_exits_with_diagnostics_before_side_effects(
         "pdf": {"export_pdf": True, "enable_distribution_output": True},
     }[mode]
     config = config.model_copy(update=updates)
-    _set_header(config.mosers_trend_xlsx, ["Report Date: 2026-02-28"])
+    if source_case == "dimensionless-effective":
+        config = _unset_config_march_inference(config)
+        expected_conflicts = ["all_programs", "ex_trend", "trend"]
+    else:
+        _set_header(config.mosers_trend_xlsx, ["Report Date: 2026-02-28"])
+        expected_conflicts = ["trend"]
+    if source_case != "configured":
+        for source_path in (
+            config.mosers_all_programs_xlsx,
+            config.mosers_ex_trend_xlsx,
+            config.mosers_trend_xlsx,
+        ):
+            source_path.write_bytes(strip_worksheet_dimensions(source_path.read_bytes()))
     original = {
         path: hashlib.sha256(path.read_bytes()).hexdigest()
         for path in (
@@ -365,7 +387,9 @@ def test_strict_or_final_conflict_exits_with_diagnostics_before_side_effects(
     assert calls == []
     run_dir = next(config.output_root.iterdir())
     manifest = json.loads((run_dir / "manifest.json").read_text())
-    assert manifest["date_resolution"]["source_report_dates"]["execution"] == "blocked"
+    comparison = manifest["date_resolution"]["source_report_dates"]
+    assert comparison["execution"] == "blocked"
+    assert comparison["effective_conflict_variants"] == expected_conflicts
     assert "SOURCE_REPORT_DATE_CONFLICT" in (run_dir / "DATA_QUALITY_SUMMARY.txt").read_text()
     assert {p.name for p in run_dir.iterdir()} == {"manifest.json", "DATA_QUALITY_SUMMARY.txt"}
     for path, digest in original.items():
