@@ -5160,6 +5160,88 @@ def test_merge_historical_workbook_trims_to_36_month_rolling_window(
     assert total_sheet.cell(row=dated_rows[-1], column=2).value == pytest.approx(999.0)
 
 
+def _historical_dated_row_pairs(worksheet: Any, *, header_row: int = 1) -> list[tuple[Any, Any]]:
+    pairs: list[tuple[Any, Any]] = []
+    for row_index in range(header_row + 1, int(worksheet.max_row) + 1):
+        row_date = run_module._coerce_historical_row_date(
+            worksheet.cell(row=row_index, column=1).value
+        )
+        if row_date is not None:
+            pairs.append((row_date, worksheet.cell(row=row_index, column=2).value))
+    return pairs
+
+
+def test_trim_historical_sheet_drops_oldest_dated_rows_preserving_blank_separator() -> None:
+    """38 dated rows plus an internal blank must retain 36 newest months, not 35."""
+    from openpyxl import Workbook
+
+    worksheet = Workbook().active
+    worksheet.append(("Date", "Barclays"))
+    note = ("Source note", "Imported from prior workbook")
+
+    months: list[date] = []
+    for offset in range(38):
+        year, month = 2023 + offset // 12, 1 + offset % 12
+        months.append(date(year, month, calendar.monthrange(year, month)[1]))
+        if offset == 1:
+            worksheet.append((None, None))
+            worksheet.append(note)
+        worksheet.append((months[-1], float(offset)))
+
+    run_module._trim_historical_sheet_to_rolling_window(worksheet=worksheet, header_row=1)
+
+    dated_pairs = _historical_dated_row_pairs(worksheet)
+    assert len(dated_pairs) == 36
+    assert dated_pairs[0][0] == months[2]
+    assert dated_pairs[0][1] == pytest.approx(2.0)
+    assert dated_pairs[-1][0] == months[-1]
+    assert list(worksheet.values)[1:3] == [(None, None), note]
+
+
+def test_trim_historical_sheet_preserves_trailing_footer_row_index() -> None:
+    from openpyxl import Workbook
+
+    worksheet = Workbook().active
+    worksheet.append(("Date", "Barclays"))
+    footer = ("End of history", "Reporting notes")
+    footer_row = 45
+
+    months: list[date] = []
+    for offset in range(38):
+        year, month = 2023 + offset // 12, 1 + offset % 12
+        months.append(date(year, month, calendar.monthrange(year, month)[1]))
+        worksheet.append((months[-1], float(offset)))
+    worksheet.cell(row=footer_row, column=1, value=footer[0])
+    worksheet.cell(row=footer_row, column=2, value=footer[1])
+
+    run_module._trim_historical_sheet_to_rolling_window(worksheet=worksheet, header_row=1)
+
+    assert worksheet.cell(row=footer_row, column=1).value == footer[0]
+    assert worksheet.cell(row=footer_row, column=2).value == footer[1]
+    assert len(_historical_dated_row_pairs(worksheet)) == 36
+
+
+def test_trim_historical_sheet_counts_string_dates_like_datetime_cells() -> None:
+    from openpyxl import Workbook
+
+    worksheet = Workbook().active
+    worksheet.append(("Date", "Barclays"))
+
+    months: list[date] = []
+    for offset in range(38):
+        year, month = 2023 + offset // 12, 1 + offset % 12
+        months.append(date(year, month, calendar.monthrange(year, month)[1]))
+        date_cell: date | str = months[-1].strftime("%m/%d/%Y") if offset in (0, 4) else months[-1]
+        worksheet.append((date_cell, float(offset)))
+
+    run_module._trim_historical_sheet_to_rolling_window(worksheet=worksheet, header_row=1)
+
+    dated_pairs = _historical_dated_row_pairs(worksheet)
+    assert len(dated_pairs) == 36
+    assert run_module._coerce_historical_row_date(dated_pairs[0][0]) == months[2]
+    assert run_module._coerce_historical_row_date(dated_pairs[-1][0]) == months[-1]
+
+
 @pytest.mark.parametrize(
     ("with_separator", "footer_row"),
     [(True, None), (False, 45), (False, 40)],
