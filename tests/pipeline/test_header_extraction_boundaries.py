@@ -55,23 +55,27 @@ def test_header_extraction_bounds_rows_columns_and_closes_reader(
 def test_dimensionless_header_matches_control_and_closes_readers(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, strip_worksheet_dimensions
 ) -> None:
+    from openpyxl import Workbook
+
     source = BytesIO()
-    _workbook(source)
+    workbook = Workbook()
+    sheet = workbook.active
+    sheet["F15"] = "Report Date: 2026-01-31"
+    sheet["G15"] = "outside columns"
+    sheet["A16"] = "outside rows"
+    workbook.save(source)
+    workbook.close()
     original = source.getvalue()
     results = []
-    for content, max_row in ((original, 3), (strip_worksheet_dimensions(original), None)):
+    for content, max_row in ((original, 16), (strip_worksheet_dimensions(original), None)):
         with monkeypatch.context() as patch:
             book, closed = _track_reader(patch, BytesIO(content))
             assert book[book.sheetnames[0]].max_row == max_row
-            results.append(
-                run_module._extract_header_text_lines(
-                    tmp_path / "headers.xlsx", max_rows=2, max_cols=4
-                )
-            )
+            results.append(run_module._extract_header_text_lines(tmp_path / "headers.xlsx"))
             assert closed == [True]
             assert book._archive.fp is None
 
-    assert results == [["CPRS 42"], ["CPRS 42"]]
+    assert results == [["Report Date: 2026-01-31"], ["Report Date: 2026-01-31"]]
 
 
 @pytest.mark.parametrize("error", [ModuleNotFoundError, RuntimeError], ids=["missing", "broken"])
