@@ -5171,7 +5171,9 @@ def _historical_dated_row_pairs(worksheet: Any, *, header_row: int = 1) -> list[
     return pairs
 
 
-def test_trim_historical_sheet_drops_oldest_dated_rows_preserving_blank_separator() -> None:
+def test_merge_historical_workbook_trims_drops_oldest_dated_rows_preserving_blank_separator() -> (
+    None
+):
     """38 dated rows plus an internal blank must retain 36 newest months, not 35."""
     from openpyxl import Workbook
 
@@ -5198,7 +5200,7 @@ def test_trim_historical_sheet_drops_oldest_dated_rows_preserving_blank_separato
     assert list(worksheet.values)[1:3] == [(None, None), note]
 
 
-def test_trim_historical_sheet_preserves_trailing_footer_row_index() -> None:
+def test_merge_historical_workbook_trims_preserves_trailing_footer_row_index() -> None:
     from openpyxl import Workbook
 
     worksheet = Workbook().active
@@ -5221,7 +5223,7 @@ def test_trim_historical_sheet_preserves_trailing_footer_row_index() -> None:
     assert len(_historical_dated_row_pairs(worksheet)) == 36
 
 
-def test_trim_historical_sheet_counts_string_dates_like_datetime_cells() -> None:
+def test_merge_historical_workbook_trims_counts_string_dates_like_datetime_cells() -> None:
     from openpyxl import Workbook
 
     worksheet = Workbook().active
