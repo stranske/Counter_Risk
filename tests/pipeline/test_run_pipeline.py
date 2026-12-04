@@ -4061,6 +4061,32 @@ def test_mosers_layout_overflow_is_reported_in_pipeline_manifest(
         }
     assert manifest["data_quality"]["overall_status"] == "warn"
 
+    generated_mosers_output = run_dir / "all_programs-mosers-input.xlsx"
+    assert generated_mosers_output.is_file()
+    generated_workbook = load_workbook(generated_mosers_output, read_only=True, data_only=True)
+    try:
+        fcm_sheet = generated_workbook["CPRS - FCM"]
+        marker_key = "total by counterparty/ fcm"
+        marker_row: int | None = None
+        for row_number in range(1, int(fcm_sheet.max_row) + 1):
+            cell_value = fcm_sheet[f"C{row_number}"].value
+            normalized = " ".join(str(cell_value or "").split()).strip().casefold()
+            if marker_key in normalized:
+                marker_row = row_number
+                break
+        assert marker_row is not None
+        fcm_counterparties = [
+            str(fcm_sheet[f"C{marker_row + offset}"].value)
+            for offset in range(1, 13)
+            if fcm_sheet[f"C{marker_row + offset}"].value not in (None, "")
+        ]
+    finally:
+        generated_workbook.close()
+    assert fcm_counterparties
+    assert len(fcm_counterparties) == 12
+    assert "Extra Counterparty 12" not in fcm_counterparties
+    assert "Extra Counterparty 13" not in fcm_counterparties
+
 
 def test_run_pipeline_generates_ex_trend_and_trend_mosers_from_raw_nisa_inputs(
     tmp_path: Path, fake_pandas: None, monkeypatch: pytest.MonkeyPatch
