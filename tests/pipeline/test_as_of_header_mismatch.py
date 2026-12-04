@@ -344,12 +344,18 @@ def test_unset_config_inferred_mismatch_override_reaches_final_stages(date_run, 
 
 @pytest.mark.parametrize("mode", ["strict", "history", "publication", "distribution", "pdf"])
 @pytest.mark.parametrize(
-    "source_case", ["configured", "dimensionless-configured", "dimensionless-effective"]
+    "source_case",
+    ["configured", "dimensionless-configured", "dimensionless-effective", "dimensionless-named"],
 )
 def test_strict_or_final_conflict_exits_with_diagnostics_before_side_effects(
-    date_run, tmp_path, mode, source_case, strip_worksheet_dimensions
+    date_run, tmp_path, mode, source_case, strip_worksheet_dimensions, monkeypatch
 ):
     config, calls = date_run
+
+    def prepare_runtime_config(**kwargs):
+        pytest.fail("Blocked runs must stop before runtime workbook preparation")
+
+    monkeypatch.setattr(pipeline, "_prepare_runtime_config", prepare_runtime_config)
     updates = {
         "strict": {"report_date_policy": "strict"},
         "history": {
@@ -360,12 +366,21 @@ def test_strict_or_final_conflict_exits_with_diagnostics_before_side_effects(
         "pdf": {"export_pdf": True, "enable_distribution_output": True},
     }[mode]
     config = config.model_copy(update=updates)
+    expected_conflicts = ["trend"]
     if source_case == "dimensionless-effective":
         config = _unset_config_march_inference(config)
         expected_conflicts = ["all_programs", "ex_trend", "trend"]
+    elif source_case == "dimensionless-named":
+        book = Workbook()
+        book.active.title = "Cover"
+        sheet = book.create_sheet("CPRS - CH")
+        sheet["F15"] = "Report Date: 2026-02-28"
+        sheet["G15"] = "Report Date: 2026-03-31"
+        sheet["A16"] = "Report Date: 2026-04-30"
+        book.save(config.mosers_trend_xlsx)
+        book.close()
     else:
         _set_header(config.mosers_trend_xlsx, ["Report Date: 2026-02-28"])
-        expected_conflicts = ["trend"]
     if source_case != "configured":
         for source_path in (
             config.mosers_all_programs_xlsx,
