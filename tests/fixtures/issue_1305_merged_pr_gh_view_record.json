@@ -29,6 +29,9 @@
       "footer": 1.05,
       "mixed-date": 1.04,
       "contiguous-control": 0.99
-    }
+    },
+    "pytestCommand": "pytest tests/pipeline/test_run_pipeline.py -k merge_historical_workbook_trims tests/pipeline/test_historical_headers.py -q",
+    "targetSha": "ecc8b6d1d63a8f888da51fb6b34da64fd4b2a4d4",
+    "collectedControls": ["separator", "footer", "mixed-date", "contiguous-control"]
   }
 }
