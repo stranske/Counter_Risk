@@ -5,28 +5,35 @@ Merge commit: ``ecc8b6d1d63a8f888da51fb6b34da64fd4b2a4d4`` (``Codex bootstrap fo
 Local acceptance command (issue #1307 / #1302):
 
 ``pytest tests/pipeline/test_run_pipeline.py -k merge_historical_workbook_trims \\
-    tests/pipeline/test_historical_headers.py -q -m 'not slow'``
+    tests/pipeline/test_historical_headers.py -q``
 
-Recorded on 2026-12-04: 10 passed in ~1.1s on branch HEAD and ~0.5s on merge commit ``ecc8b6d``.
+The PR #1308 body records the timed run at the merge commit and its verbose companion.
+Set ``COUNTER_RISK_REQUIRE_HISTORICAL_ACCEPTANCE=1`` to require live GitHub and historical execution.
 """
 
 from __future__ import annotations
 
 import json
 import os
+import shutil
 import subprocess
+import sys
 import tempfile
 import time
 import urllib.error
 import urllib.request
+import xml.etree.ElementTree as ET
 from collections.abc import Iterator
 from contextlib import contextmanager
+from io import BytesIO
 from pathlib import Path
+from typing import NoReturn
 
 import pytest
 
 ISSUE_1305_MERGE_COMMIT = "ecc8b6d1d63a8f888da51fb6b34da64fd4b2a4d4"
 ISSUE_1305_MERGE_MAX_SECONDS = 120
+_REQUIRE_ACCEPTANCE = "COUNTER_RISK_REQUIRE_HISTORICAL_ACCEPTANCE"
 HISTORICAL_TRIM_ACCEPTANCE_PYTEST_ARGS = [
     "tests/pipeline/test_run_pipeline.py",
     "-k",
@@ -73,6 +80,12 @@ _GITHUB_MERGE_COMMIT_CHECKS_URL = (
 )
 
 
+def _unverified(reason: str) -> NoReturn:
+    if os.environ.get(_REQUIRE_ACCEPTANCE) == "1":
+        pytest.fail(f"UNVERIFIED: {reason}")
+    pytest.skip(f"UNVERIFIED: {reason}")
+
+
 def _github_rest_json(url: str) -> dict[str, object]:
     request = urllib.request.Request(
         url,
@@ -84,10 +97,10 @@ def _github_rest_json(url: str) -> dict[str, object]:
     try:
         with urllib.request.urlopen(request, timeout=30) as response:
             payload = json.loads(response.read().decode("utf-8"))
-    except urllib.error.URLError as exc:
-        pytest.skip(f"GitHub REST lookup unavailable for {url}: {exc}")
+    except (urllib.error.URLError, TimeoutError) as exc:
+        _unverified(f"GitHub REST lookup unavailable for {url}: {exc}")
     if not isinstance(payload, dict):
-        pytest.skip(f"GitHub REST lookup returned a non-object payload for {url}")
+        pytest.fail(f"GitHub REST lookup returned a non-object payload for {url}")
     return payload
 
 
@@ -106,11 +119,12 @@ def _fetch_issue_1305_merge_commit_check_runs() -> list[dict[str, object]]:
     payload = _github_rest_json(_GITHUB_MERGE_COMMIT_CHECKS_URL)
     runs = payload.get("check_runs")
     if not isinstance(runs, list):
-        pytest.skip("GitHub REST check-runs lookup returned a non-list payload")
+        pytest.fail("GitHub REST check-runs lookup returned a non-list payload")
     typed: list[dict[str, object]] = []
     for item in runs:
-        if isinstance(item, dict):
-            typed.append(item)
+        if not isinstance(item, dict):
+            pytest.fail("GitHub REST check-runs lookup returned a non-object check run")
+        typed.append(item)
     return typed
 
 
@@ -142,16 +156,35 @@ def _run_merge_commit_pytest(
     pytest_args: list[str],
 ) -> tuple[subprocess.CompletedProcess[str], float]:
     with _detached_worktree_at_merge_commit() as worktree:
+        report = worktree / "historical-acceptance.xml"
+        command = [sys.executable, "-m", "pytest", *pytest_args]
+        strict = os.environ.get(_REQUIRE_ACCEPTANCE) == "1"
+        if strict:
+            command.extend(["--junitxml", str(report)])
         started = time.monotonic()
         completed = subprocess.run(
-            ["python", "-m", "pytest", *pytest_args],
+            command,
             cwd=worktree,
             check=False,
             capture_output=True,
             text=True,
             timeout=ISSUE_1305_MERGE_MAX_SECONDS,
         )
-        return completed, time.monotonic() - started
+        elapsed = time.monotonic() - started
+        if strict and completed.returncode == 0:
+            cases = ET.parse(report).findall(".//testcase")
+            assert cases, "no tests ran at the PR #1305 merge commit"
+            skipped = [case.get("name") for case in cases if case.find("skipped") is not None]
+            assert not skipped, f"UNVERIFIED: merge-commit tests skipped: {skipped}"
+            selector = pytest_args[pytest_args.index("-k") + 1]
+            expected = (
+                set(HISTORICAL_TRIM_ACCEPTANCE_CASES.values())
+                if selector == "merge_historical_workbook_trims"
+                else {selector}
+            )
+            missing = expected - {case.get("name") for case in cases}
+            assert not missing, f"UNVERIFIED: merge-commit controls missing: {sorted(missing)}"
+        return completed, elapsed
 
 
 @contextmanager
@@ -172,9 +205,9 @@ def _detached_worktree_at_merge_commit() -> Iterator[Path]:
         == 0
     )
     if shallow == "true" and not commit_available:
-        pytest.skip("shallow clone does not contain the merge commit")
+        _unverified("shallow clone does not contain the merge commit")
     if not commit_available:
-        pytest.skip("PR #1305 merge commit is not available locally")
+        _unverified("PR #1305 merge commit is not available locally")
 
     worktree = tempfile.mkdtemp(prefix="counter-risk-1307-merge-")
     added = subprocess.run(
@@ -278,6 +311,12 @@ def test_issue_1307_agent_bootstrap_records_merge_verification() -> None:
     evidence = fixture.get("mergeCommitPytestEvidence", {})
     assert isinstance(evidence, dict)
     assert evidence.get("exitCode") == 0
+    exact = evidence.get("exactCommandRun")
+    assert isinstance(exact, dict)
+    assert exact["exitCode"] == 0
+    assert 0 < exact["wallSeconds"] < ISSUE_1305_MERGE_MAX_SECONDS
+    assert exact["passed"] == 10
+    assert exact["controls"] == HISTORICAL_TRIM_ACCEPTANCE_CASES
     timing = evidence.get("elapsedSeconds", {})
     assert isinstance(timing, dict)
     for label, seconds in ISSUE_1305_MERGE_COMMIT_RECORDED_ELAPSED_SECONDS.items():
@@ -295,19 +334,16 @@ def test_issue_1305_merge_commit_evidence_and_available_history() -> None:
         text=True,
     ).stdout.strip()
     if shallow == "true":
-        # A shallow checkout cannot prove ancestry beyond its boundary. Keep the
-        # recorded evidence checkable there; full clones still verify ancestry.
-        record = (_REPO_ROOT / "agents" / "codex-1307.md").read_text(encoding="utf-8")
-        assert ISSUE_1305_MERGE_COMMIT in record
-        return
-    assert (
+        pytest.skip("UNVERIFIED: shallow history cannot establish merge ancestry")
+    if (
         subprocess.run(
             ["git", "cat-file", "-e", ISSUE_1305_MERGE_COMMIT],
             cwd=_REPO_ROOT,
             check=False,
         ).returncode
-        == 0
-    )
+        != 0
+    ):
+        _unverified("PR #1305 merge commit is not available locally")
     assert (
         subprocess.run(
             ["git", "merge-base", "--is-ancestor", ISSUE_1305_MERGE_COMMIT, "HEAD"],
@@ -363,18 +399,7 @@ def test_issue_1305_gh_pr_view_json_reconciles_merged_heading_with_review_floor(
     )
 
     token = os.environ.get("GH_TOKEN") or os.environ.get("GITHUB_TOKEN")
-    if not token:
-        return
-    # Check if gh CLI is available
-    gh_available = (
-        subprocess.run(
-            ["gh", "--version"],
-            check=False,
-            capture_output=True,
-        ).returncode
-        == 0
-    )
-    if not gh_available:
+    if not token or shutil.which("gh") is None:
         return
     env = {**os.environ, "GH_TOKEN": token}
     completed = subprocess.run(
@@ -395,7 +420,7 @@ def test_issue_1305_gh_pr_view_json_reconciles_merged_heading_with_review_floor(
         env=env,
     )
     if completed.returncode != 0:
-        pytest.skip(f"gh pr view unavailable: {completed.stderr.strip()}")
+        _unverified(f"gh pr view unavailable: {completed.stderr.strip()}")
     gh_view = json.loads(completed.stdout)
     assert gh_view["state"] == rest_view["state"]
     gh_oid = gh_view["mergeCommit"]["oid"]
@@ -422,7 +447,7 @@ def test_issue_1305_merge_commit_hosted_python_ci_checks_succeeded() -> None:
 def test_historical_trim_acceptance_pytest_command_exits_under_budget() -> None:
     started = time.monotonic()
     completed = subprocess.run(
-        ["python", "-m", "pytest", *HISTORICAL_TRIM_ACCEPTANCE_PYTEST_ARGS],
+        [sys.executable, "-m", "pytest", *HISTORICAL_TRIM_ACCEPTANCE_PYTEST_ARGS],
         cwd=_REPO_ROOT,
         check=False,
         capture_output=True,
@@ -430,9 +455,9 @@ def test_historical_trim_acceptance_pytest_command_exits_under_budget() -> None:
     )
     elapsed = time.monotonic() - started
     assert completed.returncode == 0, completed.stderr or completed.stdout
-    assert elapsed < ISSUE_1305_MERGE_MAX_SECONDS, (
-        f"acceptance pytest exceeded budget: {elapsed:.2f}s (max {ISSUE_1305_MERGE_MAX_SECONDS}s)"
-    )
+    assert (
+        elapsed < ISSUE_1305_MERGE_MAX_SECONDS
+    ), f"acceptance pytest exceeded budget: {elapsed:.2f}s (max {ISSUE_1305_MERGE_MAX_SECONDS}s)"
 
 
 def test_historical_trim_acceptance_pytest_passes_on_issue_1305_merge_commit() -> None:
@@ -493,7 +518,7 @@ def test_historical_trim_acceptance_case_is_registered(category: str) -> None:
 
 def test_historical_trim_acceptance_pytest_selector_collects_case_tests() -> None:
     completed = subprocess.run(
-        ["python", "-m", "pytest", *HISTORICAL_TRIM_ACCEPTANCE_PYTEST_ARGS, "--collect-only"],
+        [sys.executable, "-m", "pytest", *HISTORICAL_TRIM_ACCEPTANCE_PYTEST_ARGS, "--collect-only"],
         cwd=_REPO_ROOT,
         check=False,
         capture_output=True,
@@ -505,29 +530,25 @@ def test_historical_trim_acceptance_pytest_selector_collects_case_tests() -> Non
         assert function_name in collected
 
 
-def test_regression_shallow_history_with_target_commit() -> None:
-    """Shallow clones that contain the merge commit can verify the acceptance selector."""
-    shallow = subprocess.run(
-        ["git", "rev-parse", "--is-shallow-repository"],
-        cwd=_REPO_ROOT,
-        check=True,
-        capture_output=True,
-        text=True,
-    ).stdout.strip()
-    commit_available = (
-        subprocess.run(
-            ["git", "cat-file", "-e", ISSUE_1305_MERGE_COMMIT],
-            cwd=_REPO_ROOT,
-            check=False,
-        ).returncode
-        == 0
-    )
-    if shallow != "true" or not commit_available:
-        pytest.skip("requires shallow clone with target commit")
-    # Shallow with commit: worktree can be created
+def test_regression_shallow_history_with_target_commit(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Shallow status alone does not keep a present commit from being tested."""
+    run = subprocess.run
+
+    def report_shallow(args: list[str], **kwargs: object) -> subprocess.CompletedProcess[str]:
+        if args == ["git", "rev-parse", "--is-shallow-repository"]:
+            return subprocess.CompletedProcess(args, 0, stdout="true\n")
+        return run(args, **kwargs)
+
+    monkeypatch.setattr(subprocess, "run", report_shallow)
     with _detached_worktree_at_merge_commit() as worktree:
         completed = subprocess.run(
-            ["python", "-m", "pytest", *HISTORICAL_TRIM_ACCEPTANCE_PYTEST_ARGS, "--collect-only"],
+            [
+                sys.executable,
+                "-m",
+                "pytest",
+                *HISTORICAL_TRIM_ACCEPTANCE_PYTEST_ARGS,
+                "--collect-only",
+            ],
             cwd=worktree,
             check=False,
             capture_output=True,
@@ -536,46 +557,65 @@ def test_regression_shallow_history_with_target_commit() -> None:
         assert completed.returncode == 0, completed.stderr
 
 
-def test_regression_shallow_history_without_target_commit() -> None:
-    """Shallow clones without the merge commit skip worktree creation."""
-    shallow = subprocess.run(
-        ["git", "rev-parse", "--is-shallow-repository"],
-        cwd=_REPO_ROOT,
-        check=True,
-        capture_output=True,
-        text=True,
-    ).stdout.strip()
-    commit_available = (
-        subprocess.run(
-            ["git", "cat-file", "-e", ISSUE_1305_MERGE_COMMIT],
-            cwd=_REPO_ROOT,
-            check=False,
-        ).returncode
-        == 0
-    )
-    if shallow != "true" or commit_available:
-        pytest.skip("requires shallow clone without target commit")
-    # Shallow without commit: _detached_worktree_at_merge_commit should skip
-    # via pytest.skip in the context manager
-    with pytest.raises(pytest.skip.Exception), _detached_worktree_at_merge_commit():
-        pass
+@pytest.mark.parametrize("shallow", ["true", "false"])
+@pytest.mark.parametrize("strict", [False, True])
+def test_regression_missing_target_commit(
+    monkeypatch: pytest.MonkeyPatch, shallow: str, strict: bool
+) -> None:
+    def missing_commit(args: list[str], **kwargs: object) -> subprocess.CompletedProcess[str]:
+        if args == ["git", "rev-parse", "--is-shallow-repository"]:
+            return subprocess.CompletedProcess(args, 0, stdout=shallow)
+        assert args == ["git", "cat-file", "-e", ISSUE_1305_MERGE_COMMIT]
+        return subprocess.CompletedProcess(args, 1)
+
+    monkeypatch.setenv(_REQUIRE_ACCEPTANCE, "1" if strict else "0")
+    monkeypatch.setattr(subprocess, "run", missing_commit)
+    outcome = pytest.fail.Exception if strict else pytest.skip.Exception
+    with (
+        pytest.raises(outcome, match="UNVERIFIED:.*merge commit"),
+        _detached_worktree_at_merge_commit(),
+    ):
+        pytest.fail("created a worktree for a missing commit")
 
 
-def test_regression_gh_cli_absent_with_token_present() -> None:
-    """When gh CLI is absent, token presence does not trigger gh pr view lookup."""
-    token = os.environ.get("GH_TOKEN") or os.environ.get("GITHUB_TOKEN")
-    if not token:
-        pytest.skip("requires GH_TOKEN or GITHUB_TOKEN to be set")
-    gh_available = (
-        subprocess.run(
-            ["gh", "--version"],
-            check=False,
-            capture_output=True,
-        ).returncode
-        == 0
-    )
-    if gh_available:
-        pytest.skip("requires gh CLI to be absent")
-    # Even with token, gh CLI absence prevents lookup
-    # This is a regression guard: no exception should be raised
-    assert True
+@pytest.mark.parametrize("strict", [False, True])
+def test_regression_rest_unavailable(monkeypatch: pytest.MonkeyPatch, strict: bool) -> None:
+    def unavailable(*args: object, **kwargs: object) -> NoReturn:
+        raise urllib.error.URLError("offline")
+
+    monkeypatch.setenv(_REQUIRE_ACCEPTANCE, "1" if strict else "0")
+    monkeypatch.setattr(urllib.request, "urlopen", unavailable)
+    outcome = pytest.fail.Exception if strict else pytest.skip.Exception
+    with pytest.raises(outcome, match="UNVERIFIED: GitHub REST lookup unavailable"):
+        _fetch_issue_1305_pull_rest()
+
+
+def test_regression_rest_non_object_fails(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv(_REQUIRE_ACCEPTANCE, raising=False)
+    monkeypatch.setattr(urllib.request, "urlopen", lambda *args, **kwargs: BytesIO(b"[]"))
+    with pytest.raises(pytest.fail.Exception, match="non-object payload"):
+        _fetch_issue_1305_pull_rest()
+
+
+def test_regression_gh_cli_absent_with_token_present(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The REST-backed check completes without spawning gh when a token is set."""
+    monkeypatch.delenv("GH_TOKEN", raising=False)
+    monkeypatch.setenv("GITHUB_TOKEN", "test-token")
+    monkeypatch.setattr(shutil, "which", lambda command: None)
+
+    def mock_rest(url: str) -> dict[str, object]:
+        if url == _GITHUB_PULL_URL:
+            return {
+                "merged": True,
+                "merged_at": "2026-12-04T21:05:40Z",
+                "merge_commit_sha": ISSUE_1305_MERGE_COMMIT,
+            }
+        assert url == _GITHUB_MERGE_COMMIT_CHECKS_URL
+        return {"check_runs": [{"name": "Python CI / logs summary", "conclusion": "success"}]}
+
+    def unexpected_subprocess(*args: object, **kwargs: object) -> None:
+        pytest.fail("the token-present, gh-absent path invoked a subprocess")
+
+    monkeypatch.setattr(sys.modules[__name__], "_github_rest_json", mock_rest)
+    monkeypatch.setattr(subprocess, "run", unexpected_subprocess)
+    test_issue_1305_gh_pr_view_json_reconciles_merged_heading_with_review_floor()

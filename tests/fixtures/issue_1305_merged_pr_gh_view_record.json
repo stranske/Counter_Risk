@@ -32,6 +32,19 @@
     },
     "pytestCommand": "pytest tests/pipeline/test_run_pipeline.py -k merge_historical_workbook_trims tests/pipeline/test_historical_headers.py -q",
     "targetSha": "ecc8b6d1d63a8f888da51fb6b34da64fd4b2a4d4",
-    "collectedControls": ["separator", "footer", "mixed-date", "contiguous-control"]
+    "collectedControls": ["separator", "footer", "mixed-date", "contiguous-control"],
+    "exactCommandRun": {
+      "recordedAt": "2026-12-05T05:56:15Z",
+      "exitCode": 0,
+      "wallSeconds": 2.79,
+      "passed": 10,
+      "controls": {
+        "separator": "test_merge_historical_workbook_trims_drops_oldest_dated_rows_preserving_blank_separator",
+        "footer": "test_merge_historical_workbook_trims_preserves_trailing_footer_row_index",
+        "mixed-date": "test_merge_historical_workbook_trims_counts_string_dates_like_datetime_cells",
+        "contiguous-control": "test_merge_historical_workbook_trims_legacy_contiguous_delete_overcounts_with_blank_separator"
+      },
+      "transcriptUrl": "https://github.com/stranske/Counter_Risk/pull/1308#issue-1307-exact-revision-transcript"
+    }
   }
 }
