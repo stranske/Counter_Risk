@@ -34,6 +34,11 @@ HISTORICAL_TRIM_ACCEPTANCE_PYTEST_ARGS = [
     "tests/pipeline/test_historical_headers.py",
     "-q",
 ]
+# Issue #1307 acceptance criterion (no ``-m not slow``; CI's default marker excludes slow).
+ISSUE_1307_ACCEPTANCE_PYTEST_COMMAND = (
+    "pytest tests/pipeline/test_run_pipeline.py -k merge_historical_workbook_trims "
+    "tests/pipeline/test_historical_headers.py -q"
+)
 
 HISTORICAL_TRIM_ACCEPTANCE_CASES: dict[str, str] = {
     "separator": (
@@ -168,6 +173,11 @@ def _detached_worktree_at_merge_commit() -> Iterator[Path]:
             capture_output=True,
             text=True,
         )
+
+
+def test_issue_1307_acceptance_pytest_command_matches_record() -> None:
+    from_args = "pytest " + " ".join(HISTORICAL_TRIM_ACCEPTANCE_PYTEST_ARGS)
+    assert from_args == ISSUE_1307_ACCEPTANCE_PYTEST_COMMAND
 
 
 def test_issue_1305_merge_commit_evidence_and_available_history() -> None:
@@ -333,10 +343,14 @@ def test_issue_1305_merge_commit_pytest_elapsed_seconds_all_trim_cases() -> None
         timings[category] = case_elapsed
 
     assert timings, "expected per-category timing records"
+    timing_report = ", ".join(
+        f"{label}={seconds:.2f}s" for label, seconds in sorted(timings.items())
+    )
     for label, seconds in timings.items():
-        assert (
-            seconds < ISSUE_1305_MERGE_MAX_SECONDS
-        ), f"{label} exceeded budget: {seconds:.2f}s (max {ISSUE_1305_MERGE_MAX_SECONDS}s)"
+        assert seconds < ISSUE_1305_MERGE_MAX_SECONDS, (
+            f"{label} exceeded budget: {seconds:.2f}s (max {ISSUE_1305_MERGE_MAX_SECONDS}s); "
+            f"recorded merge-commit timings: {timing_report}"
+        )
 
 
 @pytest.mark.parametrize("category", sorted(HISTORICAL_TRIM_ACCEPTANCE_CASES))
