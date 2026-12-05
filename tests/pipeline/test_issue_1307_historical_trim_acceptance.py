@@ -154,6 +154,8 @@ def test_issue_1305_merge_commit_evidence_and_available_history() -> None:
 def test_issue_1305_github_pr_merged_rest_record_reconciles_review_floor() -> None:
     """MERGED on GitHub is authoritative even when review-floor gates block delivery."""
     payload = _fetch_issue_1305_pull_rest()
+    assert payload.get("merged") is True
+    assert payload.get("state") == "closed"
     assert payload.get("merged_at") is not None
     merge_sha = payload.get("merge_commit_sha")
     assert isinstance(merge_sha, str)
