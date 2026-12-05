@@ -59,6 +59,7 @@ ISSUE_1305_MERGE_COMMIT_RECORDED_ELAPSED_SECONDS: dict[str, float] = {
     "mixed-date": 1.04,
     "contiguous-control": 0.99,
 }
+ISSUE_1307_HEAD_PYTEST_RECORDED_ELAPSED_SECONDS = 1.08
 
 _REPO_ROOT = Path(__file__).resolve().parents[2]
 _GH_VIEW_RECORD_FIXTURE = (
@@ -226,6 +227,41 @@ def test_issue_1305_committed_gh_view_record_matches_github_rest() -> None:
     assert live_oid == fixture_sha
 
 
+def test_issue_1305_fixture_gh_pr_view_reconciliation_anchor_matches_rest() -> None:
+    """Offline gh pr view rollup anchor matches live merge-commit checks (review-floor safe)."""
+    record = _load_committed_gh_view_record()
+    reconciliation = record.get("ghPrViewReconciliation", {})
+    assert isinstance(reconciliation, dict)
+    anchor = reconciliation.get("statusCheckRollupAnchor", {})
+    assert isinstance(anchor, dict)
+    anchor_name = anchor.get("name")
+    assert isinstance(anchor_name, str)
+    assert anchor.get("conclusion") == "success"
+    assert anchor.get("status") == "completed"
+
+    rollup = _issue_1305_gh_pr_view_equivalent_from_rest()["statusCheckRollup"]
+    assert isinstance(rollup, list)
+    matches = [
+        entry
+        for entry in rollup
+        if isinstance(entry.get("name"), str)
+        and entry["name"] == anchor_name
+        and entry.get("conclusion") == anchor.get("conclusion")
+    ]
+    assert matches, f"anchor {anchor_name!r} not present on merge commit statusCheckRollup"
+
+
+def test_issue_1305_fixture_head_pytest_evidence_within_budget() -> None:
+    record = _load_committed_gh_view_record()
+    evidence = record.get("headPytestEvidence", {})
+    assert isinstance(evidence, dict)
+    assert evidence.get("exitCode") == 0
+    elapsed = evidence.get("elapsedSeconds")
+    assert isinstance(elapsed, (int, float))
+    assert float(elapsed) == ISSUE_1307_HEAD_PYTEST_RECORDED_ELAPSED_SECONDS
+    assert float(elapsed) < ISSUE_1305_MERGE_MAX_SECONDS
+
+
 def test_issue_1307_agent_bootstrap_records_merge_verification() -> None:
     """Shallow clones and PR-body reconciliation can read ``agents/codex-1307.md``."""
     record = (_REPO_ROOT / "agents" / "codex-1307.md").read_text(encoding="utf-8")
@@ -382,8 +418,7 @@ def test_historical_trim_acceptance_pytest_command_exits_under_budget() -> None:
     elapsed = time.monotonic() - started
     assert completed.returncode == 0, completed.stderr or completed.stdout
     assert elapsed < ISSUE_1305_MERGE_MAX_SECONDS, (
-        f"acceptance pytest exceeded budget: {elapsed:.2f}s "
-        f"(max {ISSUE_1305_MERGE_MAX_SECONDS}s)"
+        f"acceptance pytest exceeded budget: {elapsed:.2f}s (max {ISSUE_1305_MERGE_MAX_SECONDS}s)"
     )
 
 

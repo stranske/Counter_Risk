@@ -6,6 +6,20 @@
     "oid": "ecc8b6d1d63a8f888da51fb6b34da64fd4b2a4d4"
   },
   "acceptancePytestCommand": "pytest tests/pipeline/test_run_pipeline.py -k merge_historical_workbook_trims tests/pipeline/test_historical_headers.py -q",
+  "ghPrViewReconciliation": {
+    "recordedAt": "2026-12-05T02:40:00Z",
+    "reviewFloorNote": "GitHub reports MERGED on ecc8b6d; auxiliary review-floor gates on open PR heads do not undo delivered merge.",
+    "statusCheckRollupAnchor": {
+      "name": "Python CI / logs summary",
+      "conclusion": "success",
+      "status": "completed"
+    }
+  },
+  "headPytestEvidence": {
+    "recordedAt": "2026-12-05T02:40:00Z",
+    "exitCode": 0,
+    "elapsedSeconds": 1.08
+  },
   "mergeCommitPytestEvidence": {
     "recordedAt": "2026-12-05T02:31:00Z",
     "exitCode": 0,
