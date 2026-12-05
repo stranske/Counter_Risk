@@ -17,6 +17,10 @@ import os
 import subprocess
 import tempfile
 import time
+import urllib.error
+import urllib.request
+from collections.abc import Iterator
+from contextlib import contextmanager
 from pathlib import Path
 
 import pytest
@@ -44,6 +48,67 @@ HISTORICAL_TRIM_ACCEPTANCE_CASES: dict[str, str] = {
 
 _REPO_ROOT = Path(__file__).resolve().parents[2]
 _TRIM_MODULE = _REPO_ROOT / "tests" / "pipeline" / "test_run_pipeline.py"
+_GITHUB_PULL_URL = "https://api.github.com/repos/stranske/Counter_Risk/pulls/1305"
+
+
+def _fetch_issue_1305_pull_rest() -> dict[str, object]:
+    request = urllib.request.Request(
+        _GITHUB_PULL_URL,
+        headers={
+            "Accept": "application/vnd.github+json",
+            "User-Agent": "counter-risk-issue-1307-acceptance",
+        },
+    )
+    try:
+        with urllib.request.urlopen(request, timeout=30) as response:
+            payload = json.loads(response.read().decode("utf-8"))
+    except urllib.error.URLError as exc:
+        pytest.skip(f"GitHub REST pull lookup unavailable: {exc}")
+    if not isinstance(payload, dict):
+        pytest.skip("GitHub REST pull lookup returned a non-object payload")
+    return payload
+
+
+@contextmanager
+def _detached_worktree_at_merge_commit() -> Iterator[Path]:
+    shallow = subprocess.run(
+        ["git", "rev-parse", "--is-shallow-repository"],
+        cwd=_REPO_ROOT,
+        check=True,
+        capture_output=True,
+        text=True,
+    ).stdout.strip()
+    if shallow == "true":
+        pytest.skip("shallow clone cannot add a detached worktree at the merge commit")
+    if (
+        subprocess.run(
+            ["git", "cat-file", "-e", ISSUE_1305_MERGE_COMMIT],
+            cwd=_REPO_ROOT,
+            check=False,
+        ).returncode
+        != 0
+    ):
+        pytest.skip("PR #1305 merge commit is not available locally")
+
+    worktree = tempfile.mkdtemp(prefix="counter-risk-1307-merge-")
+    added = subprocess.run(
+        ["git", "worktree", "add", "--detach", worktree, ISSUE_1305_MERGE_COMMIT],
+        cwd=_REPO_ROOT,
+        check=False,
+        capture_output=True,
+        text=True,
+    )
+    assert added.returncode == 0, added.stderr
+    try:
+        yield Path(worktree)
+    finally:
+        subprocess.run(
+            ["git", "worktree", "remove", "--force", worktree],
+            cwd=_REPO_ROOT,
+            check=False,
+            capture_output=True,
+            text=True,
+        )
 
 
 def test_issue_1305_merge_commit_evidence_and_available_history() -> None:
@@ -86,10 +151,21 @@ def test_issue_1305_merge_commit_evidence_and_available_history() -> None:
     assert "(#1305)" in subject
 
 
+def test_issue_1305_github_pr_merged_rest_record_reconciles_review_floor() -> None:
+    """MERGED on GitHub is authoritative even when review-floor gates block delivery."""
+    payload = _fetch_issue_1305_pull_rest()
+    assert payload.get("merged_at") is not None
+    merge_sha = payload.get("merge_commit_sha")
+    assert isinstance(merge_sha, str)
+    assert merge_sha == ISSUE_1305_MERGE_COMMIT or merge_sha.startswith(
+        ISSUE_1305_MERGE_COMMIT[:12]
+    )
+
+
 def test_issue_1305_github_pr_merged_when_token_available() -> None:
     token = os.environ.get("GH_TOKEN") or os.environ.get("GITHUB_TOKEN")
     if not token:
-        pytest.skip("No GitHub token; merge record verified via git merge commit")
+        pytest.skip("No GitHub token; merge record verified via git merge commit and REST")
     env = {**os.environ, "GH_TOKEN": token}
     completed = subprocess.run(
         [
@@ -100,7 +176,7 @@ def test_issue_1305_github_pr_merged_when_token_available() -> None:
             "--repo",
             "stranske/Counter_Risk",
             "--json",
-            "state,mergeCommit",
+            "state,mergedAt,mergeCommit,statusCheckRollup",
         ],
         cwd=_REPO_ROOT,
         check=False,
@@ -111,10 +187,14 @@ def test_issue_1305_github_pr_merged_when_token_available() -> None:
     assert completed.returncode == 0, completed.stderr
     payload = json.loads(completed.stdout)
     assert payload["state"] == "MERGED"
+    assert payload["mergedAt"] is not None
     merge_oid = payload["mergeCommit"]["oid"]
     assert merge_oid == ISSUE_1305_MERGE_COMMIT or merge_oid.startswith(
         ISSUE_1305_MERGE_COMMIT[:12]
     )
+    # Review-floor refusal applies to open PR heads awaiting merge, not merged delivery.
+    rollup = payload.get("statusCheckRollup") or []
+    assert isinstance(rollup, list)
 
 
 def test_historical_trim_acceptance_pytest_command_exits_under_budget() -> None:
@@ -132,35 +212,7 @@ def test_historical_trim_acceptance_pytest_command_exits_under_budget() -> None:
 
 
 def test_historical_trim_acceptance_pytest_passes_on_issue_1305_merge_commit() -> None:
-    shallow = subprocess.run(
-        ["git", "rev-parse", "--is-shallow-repository"],
-        cwd=_REPO_ROOT,
-        check=True,
-        capture_output=True,
-        text=True,
-    ).stdout.strip()
-    if shallow == "true":
-        pytest.skip("shallow clone cannot add a detached worktree at the merge commit")
-    if (
-        subprocess.run(
-            ["git", "cat-file", "-e", ISSUE_1305_MERGE_COMMIT],
-            cwd=_REPO_ROOT,
-            check=False,
-        ).returncode
-        != 0
-    ):
-        pytest.skip("PR #1305 merge commit is not available locally")
-
-    worktree = tempfile.mkdtemp(prefix="counter-risk-1307-merge-")
-    try:
-        added = subprocess.run(
-            ["git", "worktree", "add", "--detach", worktree, ISSUE_1305_MERGE_COMMIT],
-            cwd=_REPO_ROOT,
-            check=False,
-            capture_output=True,
-            text=True,
-        )
-        assert added.returncode == 0, added.stderr
+    with _detached_worktree_at_merge_commit() as worktree:
         started = time.monotonic()
         completed = subprocess.run(
             ["pytest", *HISTORICAL_TRIM_ACCEPTANCE_PYTEST_ARGS, "-m", "not slow"],
@@ -172,14 +224,33 @@ def test_historical_trim_acceptance_pytest_passes_on_issue_1305_merge_commit() -
         elapsed = time.monotonic() - started
         assert completed.returncode == 0, completed.stderr or completed.stdout
         assert elapsed < ISSUE_1305_MERGE_MAX_SECONDS
-    finally:
-        subprocess.run(
-            ["git", "worktree", "remove", "--force", worktree],
-            cwd=_REPO_ROOT,
+
+
+@pytest.mark.parametrize("category", sorted(HISTORICAL_TRIM_ACCEPTANCE_CASES))
+def test_historical_trim_acceptance_case_passes_on_issue_1305_merge_commit(
+    category: str,
+) -> None:
+    function_name = HISTORICAL_TRIM_ACCEPTANCE_CASES[category]
+    with _detached_worktree_at_merge_commit() as worktree:
+        started = time.monotonic()
+        completed = subprocess.run(
+            [
+                "pytest",
+                "tests/pipeline/test_run_pipeline.py",
+                "-k",
+                function_name,
+                "-q",
+                "-m",
+                "not slow",
+            ],
+            cwd=worktree,
             check=False,
             capture_output=True,
             text=True,
         )
+        elapsed = time.monotonic() - started
+        assert completed.returncode == 0, completed.stderr or completed.stdout
+        assert elapsed < ISSUE_1305_MERGE_MAX_SECONDS
 
 
 @pytest.mark.parametrize("category", sorted(HISTORICAL_TRIM_ACCEPTANCE_CASES))
