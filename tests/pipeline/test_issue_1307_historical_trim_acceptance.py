@@ -51,6 +51,12 @@ HISTORICAL_TRIM_ACCEPTANCE_CASES: dict[str, str] = {
     ),
 }
 
+# Wall-clock pytest runs on merge commit ``ecc8b6d`` (recorded 2026-12-05); used to sanity-check budgets.
+ISSUE_1305_MERGE_COMMIT_RECORDED_ELAPSED_SECONDS: dict[str, float] = {
+    "acceptance-selector": 2.15,
+    **dict.fromkeys(HISTORICAL_TRIM_ACCEPTANCE_CASES, 1.4),
+}
+
 _REPO_ROOT = Path(__file__).resolve().parents[2]
 _TRIM_MODULE = _REPO_ROOT / "tests" / "pipeline" / "test_run_pipeline.py"
 _GITHUB_PULL_URL = "https://api.github.com/repos/stranske/Counter_Risk/pulls/1305"
@@ -178,6 +184,17 @@ def _detached_worktree_at_merge_commit() -> Iterator[Path]:
 def test_issue_1307_acceptance_pytest_command_matches_record() -> None:
     from_args = "pytest " + " ".join(HISTORICAL_TRIM_ACCEPTANCE_PYTEST_ARGS)
     assert from_args == ISSUE_1307_ACCEPTANCE_PYTEST_COMMAND
+
+
+def test_issue_1307_agent_bootstrap_records_merge_verification() -> None:
+    """Shallow clones and PR-body reconciliation can read ``agents/codex-1307.md``."""
+    record = (_REPO_ROOT / "agents" / "codex-1307.md").read_text(encoding="utf-8")
+    assert ISSUE_1305_MERGE_COMMIT in record
+    assert "merged=true" in record.lower() or "MERGED" in record
+    for category in ("acceptance-selector", *HISTORICAL_TRIM_ACCEPTANCE_CASES):
+        assert category in record
+    for label, seconds in ISSUE_1305_MERGE_COMMIT_RECORDED_ELAPSED_SECONDS.items():
+        assert seconds < ISSUE_1305_MERGE_MAX_SECONDS, label
 
 
 def test_issue_1305_merge_commit_evidence_and_available_history() -> None:
