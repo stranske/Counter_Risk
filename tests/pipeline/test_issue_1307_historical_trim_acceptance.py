@@ -49,11 +49,15 @@ HISTORICAL_TRIM_ACCEPTANCE_CASES: dict[str, str] = {
 _REPO_ROOT = Path(__file__).resolve().parents[2]
 _TRIM_MODULE = _REPO_ROOT / "tests" / "pipeline" / "test_run_pipeline.py"
 _GITHUB_PULL_URL = "https://api.github.com/repos/stranske/Counter_Risk/pulls/1305"
+_GITHUB_MERGE_COMMIT_CHECKS_URL = (
+    f"https://api.github.com/repos/stranske/Counter_Risk/commits/"
+    f"{ISSUE_1305_MERGE_COMMIT}/check-runs?per_page=100"
+)
 
 
-def _fetch_issue_1305_pull_rest() -> dict[str, object]:
+def _github_rest_json(url: str) -> dict[str, object]:
     request = urllib.request.Request(
-        _GITHUB_PULL_URL,
+        url,
         headers={
             "Accept": "application/vnd.github+json",
             "User-Agent": "counter-risk-issue-1307-acceptance",
@@ -63,10 +67,26 @@ def _fetch_issue_1305_pull_rest() -> dict[str, object]:
         with urllib.request.urlopen(request, timeout=30) as response:
             payload = json.loads(response.read().decode("utf-8"))
     except urllib.error.URLError as exc:
-        pytest.skip(f"GitHub REST pull lookup unavailable: {exc}")
+        pytest.skip(f"GitHub REST lookup unavailable for {url}: {exc}")
     if not isinstance(payload, dict):
-        pytest.skip("GitHub REST pull lookup returned a non-object payload")
+        pytest.skip(f"GitHub REST lookup returned a non-object payload for {url}")
     return payload
+
+
+def _fetch_issue_1305_pull_rest() -> dict[str, object]:
+    return _github_rest_json(_GITHUB_PULL_URL)
+
+
+def _fetch_issue_1305_merge_commit_check_runs() -> list[dict[str, object]]:
+    payload = _github_rest_json(_GITHUB_MERGE_COMMIT_CHECKS_URL)
+    runs = payload.get("check_runs")
+    if not isinstance(runs, list):
+        pytest.skip("GitHub REST check-runs lookup returned a non-list payload")
+    typed: list[dict[str, object]] = []
+    for item in runs:
+        if isinstance(item, dict):
+            typed.append(item)
+    return typed
 
 
 @contextmanager
@@ -164,6 +184,22 @@ def test_issue_1305_github_pr_merged_rest_record_reconciles_review_floor() -> No
     )
 
 
+def test_issue_1305_merge_commit_hosted_python_ci_checks_succeeded() -> None:
+    """Hosted pytest evidence on the merge commit is independent of review-floor gates."""
+    runs = _fetch_issue_1305_merge_commit_check_runs()
+    python_ci_successes = [
+        run
+        for run in runs
+        if isinstance(run.get("name"), str)
+        and run["name"].startswith("Python CI")
+        and run.get("conclusion") == "success"
+    ]
+    assert python_ci_successes, (
+        "Expected at least one successful Python CI check on merge commit "
+        f"{ISSUE_1305_MERGE_COMMIT}"
+    )
+
+
 def test_issue_1305_github_pr_merged_when_token_available() -> None:
     token = os.environ.get("GH_TOKEN") or os.environ.get("GITHUB_TOKEN")
     if not token:
@@ -210,7 +246,10 @@ def test_historical_trim_acceptance_pytest_command_exits_under_budget() -> None:
     )
     elapsed = time.monotonic() - started
     assert completed.returncode == 0, completed.stderr or completed.stdout
-    assert elapsed < ISSUE_1305_MERGE_MAX_SECONDS
+    assert elapsed < ISSUE_1305_MERGE_MAX_SECONDS, (
+        f"acceptance pytest exceeded budget: {elapsed:.2f}s "
+        f"(max {ISSUE_1305_MERGE_MAX_SECONDS}s)"
+    )
 
 
 def test_historical_trim_acceptance_pytest_passes_on_issue_1305_merge_commit() -> None:
@@ -225,7 +264,10 @@ def test_historical_trim_acceptance_pytest_passes_on_issue_1305_merge_commit() -
         )
         elapsed = time.monotonic() - started
         assert completed.returncode == 0, completed.stderr or completed.stdout
-        assert elapsed < ISSUE_1305_MERGE_MAX_SECONDS
+        assert elapsed < ISSUE_1305_MERGE_MAX_SECONDS, (
+            f"merge-commit acceptance pytest exceeded budget: {elapsed:.2f}s "
+            f"(max {ISSUE_1305_MERGE_MAX_SECONDS}s)"
+        )
 
 
 @pytest.mark.parametrize("category", sorted(HISTORICAL_TRIM_ACCEPTANCE_CASES))
@@ -252,7 +294,10 @@ def test_historical_trim_acceptance_case_passes_on_issue_1305_merge_commit(
         )
         elapsed = time.monotonic() - started
         assert completed.returncode == 0, completed.stderr or completed.stdout
-        assert elapsed < ISSUE_1305_MERGE_MAX_SECONDS
+        assert elapsed < ISSUE_1305_MERGE_MAX_SECONDS, (
+            f"{category} on merge commit exceeded budget: {elapsed:.2f}s "
+            f"(max {ISSUE_1305_MERGE_MAX_SECONDS}s)"
+        )
 
 
 @pytest.mark.parametrize("category", sorted(HISTORICAL_TRIM_ACCEPTANCE_CASES))
