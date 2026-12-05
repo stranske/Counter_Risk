@@ -1,0 +1,20 @@
+{
+  "pullNumber": 1305,
+  "state": "MERGED",
+  "mergedAt": "2026-12-04T21:05:40Z",
+  "mergeCommit": {
+    "oid": "ecc8b6d1d63a8f888da51fb6b34da64fd4b2a4d4"
+  },
+  "acceptancePytestCommand": "pytest tests/pipeline/test_run_pipeline.py -k merge_historical_workbook_trims tests/pipeline/test_historical_headers.py -q",
+  "mergeCommitPytestEvidence": {
+    "recordedAt": "2026-12-05T02:31:00Z",
+    "exitCode": 0,
+    "elapsedSeconds": {
+      "acceptance-selector": 1.29,
+      "separator": 1.05,
+      "footer": 1.05,
+      "mixed-date": 1.04,
+      "contiguous-control": 0.99
+    }
+  }
+}

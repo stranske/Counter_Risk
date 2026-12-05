@@ -53,11 +53,17 @@ HISTORICAL_TRIM_ACCEPTANCE_CASES: dict[str, str] = {
 
 # Wall-clock pytest runs on merge commit ``ecc8b6d`` (recorded 2026-12-05); used to sanity-check budgets.
 ISSUE_1305_MERGE_COMMIT_RECORDED_ELAPSED_SECONDS: dict[str, float] = {
-    "acceptance-selector": 2.15,
-    **dict.fromkeys(HISTORICAL_TRIM_ACCEPTANCE_CASES, 1.4),
+    "acceptance-selector": 1.29,
+    "separator": 1.05,
+    "footer": 1.05,
+    "mixed-date": 1.04,
+    "contiguous-control": 0.99,
 }
 
 _REPO_ROOT = Path(__file__).resolve().parents[2]
+_GH_VIEW_RECORD_FIXTURE = (
+    _REPO_ROOT / "tests" / "fixtures" / "issue_1305_merged_pr_gh_view_record.json"
+)
 _TRIM_MODULE = _REPO_ROOT / "tests" / "pipeline" / "test_run_pipeline.py"
 _GITHUB_PULL_URL = "https://api.github.com/repos/stranske/Counter_Risk/pulls/1305"
 _GITHUB_MERGE_COMMIT_CHECKS_URL = (
@@ -81,6 +87,13 @@ def _github_rest_json(url: str) -> dict[str, object]:
         pytest.skip(f"GitHub REST lookup unavailable for {url}: {exc}")
     if not isinstance(payload, dict):
         pytest.skip(f"GitHub REST lookup returned a non-object payload for {url}")
+    return payload
+
+
+def _load_committed_gh_view_record() -> dict[str, object]:
+    payload = json.loads(_GH_VIEW_RECORD_FIXTURE.read_text(encoding="utf-8"))
+    if not isinstance(payload, dict):
+        pytest.fail(f"fixture must be a JSON object: {_GH_VIEW_RECORD_FIXTURE}")
     return payload
 
 
@@ -186,15 +199,53 @@ def test_issue_1307_acceptance_pytest_command_matches_record() -> None:
     assert from_args == ISSUE_1307_ACCEPTANCE_PYTEST_COMMAND
 
 
+def test_issue_1305_committed_gh_view_record_matches_github_rest() -> None:
+    """Committed merge record is the offline handoff for gh pr view reconciliation."""
+    record = _load_committed_gh_view_record()
+    assert record.get("pullNumber") == 1305
+    assert record.get("state") == "MERGED"
+    merge_oid = record.get("mergeCommit", {})
+    assert isinstance(merge_oid, dict)
+    fixture_sha = merge_oid.get("oid")
+    assert isinstance(fixture_sha, str)
+    assert fixture_sha == ISSUE_1305_MERGE_COMMIT
+    assert record.get("acceptancePytestCommand") == ISSUE_1307_ACCEPTANCE_PYTEST_COMMAND
+
+    pull = _fetch_issue_1305_pull_rest()
+    assert pull.get("merged") is True
+    assert pull.get("merged_at") == record.get("mergedAt")
+    live_sha = pull.get("merge_commit_sha")
+    assert isinstance(live_sha, str)
+    assert live_sha == fixture_sha
+
+    rest_view = _issue_1305_gh_pr_view_equivalent_from_rest()
+    assert rest_view["state"] == record.get("state")
+    assert rest_view["mergedAt"] == record.get("mergedAt")
+    live_oid = rest_view["mergeCommit"]["oid"]
+    assert isinstance(live_oid, str)
+    assert live_oid == fixture_sha
+
+
 def test_issue_1307_agent_bootstrap_records_merge_verification() -> None:
     """Shallow clones and PR-body reconciliation can read ``agents/codex-1307.md``."""
     record = (_REPO_ROOT / "agents" / "codex-1307.md").read_text(encoding="utf-8")
     assert ISSUE_1305_MERGE_COMMIT in record
     assert "merged=true" in record.lower() or "MERGED" in record
+    assert "issue_1305_merged_pr_gh_view_record.json" in record
     for category in ("acceptance-selector", *HISTORICAL_TRIM_ACCEPTANCE_CASES):
         assert category in record
     for label, seconds in ISSUE_1305_MERGE_COMMIT_RECORDED_ELAPSED_SECONDS.items():
         assert seconds < ISSUE_1305_MERGE_MAX_SECONDS, label
+    fixture = _load_committed_gh_view_record()
+    evidence = fixture.get("mergeCommitPytestEvidence", {})
+    assert isinstance(evidence, dict)
+    assert evidence.get("exitCode") == 0
+    timing = evidence.get("elapsedSeconds", {})
+    assert isinstance(timing, dict)
+    for label, seconds in ISSUE_1305_MERGE_COMMIT_RECORDED_ELAPSED_SECONDS.items():
+        recorded = timing.get(label)
+        assert isinstance(recorded, (int, float))
+        assert float(recorded) == seconds
 
 
 def test_issue_1305_merge_commit_evidence_and_available_history() -> None:
