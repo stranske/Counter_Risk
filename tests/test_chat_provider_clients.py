@@ -408,10 +408,10 @@ def test_build_provider_model_registry_uses_safe_defaults_for_empty_catalog(
     )
 
     assert registry.provider_models == {
-        "openai": {"gpt-5.2"},
+        "openai": {"gpt-5.5"},
         "anthropic": {"claude-sonnet-5-5"},
     }
-    assert registry.provider_model_required_env_keys["openai"]["gpt-5.2"] == (
+    assert registry.provider_model_required_env_keys["openai"]["gpt-5.5"] == (
         "GITHUB_TOKEN",
         "OPENAI_API_KEY",
     )
