@@ -14,7 +14,10 @@ from counter_risk.config import WorkflowConfig, load_config
 from counter_risk.io.discover import discover_workflow_inputs, resolve_discovery_selections
 from counter_risk.logging import configure_logging
 from counter_risk.pipeline import run_fixture_replay, run_pipeline_with_config
-from counter_risk.runner_launch import data_quality_status_label, resolve_run_folder_data_quality_color
+from counter_risk.runner_launch import (
+    data_quality_status_label,
+    resolve_run_folder_data_quality_color,
+)
 from counter_risk.runtime_paths import resolve_runtime_path
 
 

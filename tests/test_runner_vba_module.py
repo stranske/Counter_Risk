@@ -7,13 +7,13 @@ import shutil
 from pathlib import Path
 
 import pytest
+from scripts import extract_vba_modules
 
 from counter_risk.cli import _print_run_folder_data_quality_verdict
 from counter_risk.pipeline.run_folder_outputs import (
     rebuild_run_folder_readme_for_authoritative_verdict,
 )
 from counter_risk.runner_launch import resolve_run_folder_data_quality_color
-from scripts import extract_vba_modules
 
 
 def _module_source() -> str:
