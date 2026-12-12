@@ -5425,22 +5425,18 @@ def _evaluate_cprs_ch_totals_reconciliation(
                 "status": "failed",
                 "message": "CPRS-CH totals check failed: non-finite CPRS-CH primary notional or total",
             }
+        fcm_match_keys = {
+            key
+            for record in totals_records
+            for key in _counterparty_match_keys(record.get("counterparty"))
+        }
         if totals_records:
-            # The CH tab's rollup is a superset of the FCM tab's: it also includes
-            # clearing houses reached directly (not via an FCM), which the FCM tab
-            # structurally does not report (cprs_fcm.py). Comparing unfiltered CH
-            # total against FCM total produced a real false-positive mismatch,
-            # whose size traced exactly to the clearing-house-direct rows.
-            # Restrict the
-            # CH-side sum to counterparties also present in the FCM totals so the
-            # comparison is apples-to-apples.
-            fcm_names = {
-                str(record.get("counterparty", "")).strip().casefold() for record in totals_records
-            }
+            # The CH tab also reports direct clearing houses. Use the same FCM
+            # counterparty match for its primary rollup and its Repo Cash rows.
             primary_records = [
                 record
                 for record in primary_records
-                if str(record.get("Counterparty", "")).strip().casefold() in fcm_names
+                if _counterparty_match_keys(record.get("Counterparty")) & fcm_match_keys
             ]
         expected_total = _finite_notional_total(primary_records)
         if expected_total is None:
@@ -5464,11 +5460,6 @@ def _evaluate_cprs_ch_totals_reconciliation(
                 # counterparties covered by totals so both operands use the same
                 # post-overlay reporting basis without double-counting any Cash
                 # already present in the CPRS-CH totals segment.
-                fcm_match_keys = {
-                    key
-                    for record in totals_records
-                    for key in _counterparty_match_keys(record.get("counterparty"))
-                }
                 primary_cash_by_key: dict[str, float] = {}
                 for record in primary_records:
                     cash_val = _finite_cash_value(record)
