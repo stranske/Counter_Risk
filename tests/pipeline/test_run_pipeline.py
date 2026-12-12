@@ -7133,3 +7133,109 @@ def test_unknown_clearing_house_limit_warns_or_raises_and_disabled_limits_are_ig
         else:
             assert warnings == []
     assert not (tmp_path / "limit_breaches.csv").exists()
+
+
+def _balanced_all_programs_totals_row(counterparty: str, equity: float) -> dict[str, Any]:
+    return {
+        "counterparty": counterparty,
+        "TIPS": 0.0,
+        "Treasury": 0.0,
+        "Equity": equity,
+        "Commodity": 0.0,
+        "Currency": 0.0,
+        "Notional": equity,
+        "NotionalChange": 0.0,
+    }
+
+
+def test_weekly_review_reconcile_all_programs_totals_on_a_consistent_basis_after_repo_cash(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Issue #1315: Repo Cash raises Notional and Cash together, so the class
+    rollup must be compared on the same basis (asset classes plus Cash)."""
+    fixture_pdf = Path("tests/fixtures/daily_holdings_sample_1.pdf").resolve()
+    config = _minimal_workflow_config(tmp_path, fail_policy="strict").model_copy(
+        update={"daily_holdings_pdf": fixture_pdf}
+    )
+    monkeypatch.setattr(
+        run_module,
+        "_extract_historical_series_headers_by_sheet",
+        lambda _: {"Total": ("CIBC", "ASL", "South Street")},
+    )
+
+    def _parsed() -> dict[str, dict[str, Any]]:
+        return {
+            "all_programs": {
+                "totals": _FakeDataFrame(
+                    records=[
+                        _balanced_all_programs_totals_row("CIBC", 10.0),
+                        _balanced_all_programs_totals_row("ASL", 5.0),
+                    ]
+                ),
+                "futures": _FakeDataFrame(records=[]),
+                "cprs_ch": _FakeDataFrame(
+                    records=[
+                        {"Counterparty": "CIBC", "Segment": "totals", "Notional": 10.0},
+                        {"Counterparty": "ASL", "Segment": "totals", "Notional": 5.0},
+                        {"Counterparty": "South Street", "Segment": "totals", "Notional": 150000.0},
+                    ]
+                ),
+            },
+            "ex_trend": {
+                "totals": _FakeDataFrame(records=[]),
+                "futures": _FakeDataFrame(records=[]),
+            },
+            "trend": {"totals": _FakeDataFrame(records=[]), "futures": _FakeDataFrame(records=[])},
+        }
+
+    parsed_by_variant = _parsed()
+    before = run_module._evaluate_class_breakdown_sanity(
+        parsed_sections=parsed_by_variant["all_programs"], variant="all_programs"
+    )
+    assert before["status"] == "passed"
+
+    warnings: list[str] = []
+    summary = run_module._apply_daily_holdings_repo_cash(
+        config=config,
+        parsed_by_variant=parsed_by_variant,
+        warnings=warnings,
+        as_of_date=date(2025, 12, 31),
+    )
+    assert summary["applied_to_totals"] is True
+    by_counterparty = {
+        row["counterparty"]: row
+        for row in parsed_by_variant["all_programs"]["totals"].to_dict(orient="records")
+    }
+    assert float(by_counterparty["CIBC"]["Notional"]) == pytest.approx(10.0 + 1_250_000.0)
+    assert float(by_counterparty["CIBC"]["Cash"]) == pytest.approx(1_250_000.0)
+
+    outcome = run_module._run_reconciliation_checks(
+        run_dir=tmp_path, config=config, parsed_by_variant=parsed_by_variant, warnings=warnings
+    )
+    assert outcome["reconciliation_results"]["total_gap_count"] == 0
+    sanity = outcome["reconciliation_results"]["by_variant"]["all_programs"][
+        "class_breakdown_sanity_check"
+    ]
+    assert sanity["status"] == "passed"
+    assert sanity["basis"] == "class_columns_plus_cash"
+    assert sanity["cash_total"] == pytest.approx(1_250_000.0 + 300_000.0 + 150_000.0)
+
+    # Negative control: a genuine shortfall (Notional below the class rollup) after
+    # the same overlay must still be reported and still stop a strict run.
+    shortfall = _parsed()
+    shortfall["all_programs"]["totals"] = _FakeDataFrame(
+        records=[
+            {**_balanced_all_programs_totals_row("CIBC", 10.0), "Notional": 4.0},
+            _balanced_all_programs_totals_row("ASL", 5.0),
+        ]
+    )
+    run_module._apply_daily_holdings_repo_cash(
+        config=config,
+        parsed_by_variant=shortfall,
+        warnings=[],
+        as_of_date=date(2025, 12, 31),
+    )
+    with pytest.raises(ValueError, match="Reconciliation strict mode failed"):
+        run_module._run_reconciliation_checks(
+            run_dir=tmp_path, config=config, parsed_by_variant=shortfall, warnings=[]
+        )

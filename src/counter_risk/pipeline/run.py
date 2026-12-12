@@ -5196,6 +5196,7 @@ def _evaluate_class_breakdown_sanity(
         }
 
     checked_rows = 0
+    cash_total = 0.0
     inconsistent_total_rows: list[dict[str, Any]] = []
     out_of_bounds_rows: list[dict[str, Any]] = []
 
@@ -5209,7 +5210,11 @@ def _evaluate_class_breakdown_sanity(
         class_values = {
             column: _to_float(record.get(column, 0.0)) for column in _CLASS_BREAKDOWN_COLUMNS
         }
-        class_total = sum(class_values.values())
+        # Repo Cash overlay raises Notional and Cash together, so the class rollup
+        # is compared on the same basis: asset classes plus Cash.
+        cash = _to_float(record["Cash"]) if "Cash" in record else 0.0
+        cash_total += cash
+        class_total = sum(class_values.values()) + cash
         absolute_difference = abs(class_total - notional)
         if absolute_difference > _CLASS_BREAKDOWN_TOTAL_TOLERANCE:
             inconsistent_total_rows.append(
@@ -5222,7 +5227,9 @@ def _evaluate_class_breakdown_sanity(
                 }
             )
 
-        max_component_magnitude = max((abs(value) for value in class_values.values()), default=0.0)
+        max_component_magnitude = max(
+            (abs(value) for value in (*class_values.values(), cash)), default=0.0
+        )
         if max_component_magnitude > abs(notional) + _CLASS_BREAKDOWN_TOTAL_TOLERANCE:
             out_of_bounds_rows.append(
                 {
@@ -5250,6 +5257,8 @@ def _evaluate_class_breakdown_sanity(
         "inconsistent_row_count": len(inconsistent_total_rows),
         "out_of_bounds_row_count": len(out_of_bounds_rows),
         "tolerance": _CLASS_BREAKDOWN_TOTAL_TOLERANCE,
+        "basis": "class_columns_plus_cash",
+        "cash_total": cash_total,
         "sample_issues": {
             "inconsistent_totals": inconsistent_total_rows[:5],
             "out_of_bounds": out_of_bounds_rows[:5],
