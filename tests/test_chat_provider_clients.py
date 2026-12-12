@@ -417,6 +417,14 @@ def test_build_provider_model_registry_uses_safe_defaults_for_empty_catalog(
     )
 
 
+def test_default_slot1_model_is_current_openai_pin() -> None:
+    from counter_risk.chat.providers import langchain_runtime as runtime
+
+    slot1 = runtime._default_slots()[0]
+    assert slot1.name == "slot1"
+    assert slot1.model == "gpt-5.5"
+
+
 @pytest.mark.parametrize(
     ("response", "expected"),
     (
