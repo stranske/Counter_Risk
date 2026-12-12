@@ -7133,3 +7133,535 @@ def test_unknown_clearing_house_limit_warns_or_raises_and_disabled_limits_are_ig
         else:
             assert warnings == []
     assert not (tmp_path / "limit_breaches.csv").exists()
+
+
+def _write_balanced_historical_workbook(
+    path: Path, *, sheets: dict[str, tuple[str, ...]], prior_values: dict[str, dict[str, float]]
+) -> None:
+    from openpyxl import Workbook
+
+    workbook = Workbook()
+    default_sheet = workbook.active
+    assert default_sheet is not None
+    workbook.remove(default_sheet)
+    prior_date = date(2025, 11, 30)
+    for sheet_name, headers in sheets.items():
+        sheet = workbook.create_sheet(title=sheet_name)
+        sheet.cell(row=1, column=1, value="Date")
+        sheet.cell(row=2, column=1, value=prior_date)
+        values = prior_values.get(sheet_name, {})
+        for col_index, header in enumerate(headers, start=2):
+            sheet.cell(row=1, column=col_index, value=header)
+            sheet.cell(row=2, column=col_index, value=values.get(header, 0.0))
+    workbook.save(path)
+    workbook.close()
+
+
+def _build_strict_repo_cash_pipeline_inputs(
+    tmp_path: Path,
+    *,
+    fail_policy: Literal["warn", "strict"],
+    daily_holdings_pdf: Path,
+    cibc_notional_shortfall: float = 0.0,
+) -> tuple[Path, dict[str, dict[str, Any]]]:
+    import pandas as pd
+    import yaml
+    from openpyxl import Workbook
+    from pptx import Presentation
+
+    config = _minimal_workflow_config(tmp_path, fail_policy=fail_policy).model_copy(
+        update={
+            "daily_holdings_pdf": daily_holdings_pdf,
+            "enable_ppt_output": False,
+        }
+    )
+    for mosers_field in (
+        "mosers_all_programs_xlsx",
+        "mosers_ex_trend_xlsx",
+        "mosers_trend_xlsx",
+    ):
+        workbook = Workbook()
+        workbook.save(getattr(config, mosers_field))
+        workbook.close()
+
+    _write_balanced_historical_workbook(
+        config.hist_all_programs_3yr_xlsx,
+        sheets={
+            "Total": ("Citibank", "CIBC"),
+            "Total x-clearing": ("Citibank", "CIBC"),
+            "Cash": ("CIBC", "ASL", "South Street"),
+            "Class": ("TIPS", "Treasury", "Equity", "Commodity", "Currency"),
+            "TIPS": ("CIBC",),
+            "Nominal": ("CIBC",),
+            "Equity": ("Citibank", "CIBC"),
+            "Currency": ("Citibank",),
+            "Commodity": ("Citibank",),
+        },
+        prior_values={
+            "Total": {"Citibank": 100_000.0, "CIBC": 60_000.0},
+            "Total x-clearing": {"Citibank": 100_000.0, "CIBC": 60_000.0},
+            "Cash": {"CIBC": 1_000_000.0, "ASL": 250_000.0, "South Street": 100_000.0},
+            "Class": {
+                "TIPS": 0.1,
+                "Treasury": 0.2,
+                "Equity": 0.7,
+                "Commodity": 0.0,
+                "Currency": 0.0,
+            },
+            "TIPS": {"CIBC": 10_000.0},
+            "Nominal": {"CIBC": 20_000.0},
+            "Equity": {"Citibank": 100_000.0, "CIBC": 30_000.0},
+            "Currency": {"Citibank": 0.0},
+            "Commodity": {"Citibank": 0.0},
+        },
+    )
+    _write_balanced_historical_workbook(
+        config.hist_ex_llc_3yr_xlsx,
+        sheets={
+            "Total": ("Citibank",),
+            "Class": ("TIPS", "Treasury", "Equity", "Commodity", "Currency"),
+        },
+        prior_values={
+            "Total": {"Citibank": 50_000.0},
+            "Class": {"Equity": 1.0},
+        },
+    )
+    _write_balanced_historical_workbook(
+        config.hist_llc_3yr_xlsx,
+        sheets={
+            "Total": ("CME",),
+            "Class": ("TIPS", "Treasury", "Equity", "Commodity", "Currency"),
+        },
+        prior_values={
+            "Total": {"CME": 25_000.0},
+            "Class": {"Equity": 1.0},
+        },
+    )
+    Presentation().save(config.monthly_pptx)
+
+    config_path = tmp_path / f"config-{fail_policy}.yml"
+    config_path.write_text(yaml.safe_dump(config.model_dump(mode="json")), encoding="utf-8")
+
+    cibc_pre_notional = 60_000.0 - cibc_notional_shortfall
+    all_programs_totals = pd.DataFrame(
+        [
+            {
+                "counterparty": "Citibank",
+                "TIPS": 0.0,
+                "Treasury": 0.0,
+                "Equity": 100_000.0,
+                "Commodity": 0.0,
+                "Currency": 0.0,
+                "Notional": 100_000.0,
+                "NotionalChange": 5_000.0,
+            },
+            {
+                "counterparty": "CIBC",
+                "TIPS": 10_000.0,
+                "Treasury": 20_000.0,
+                "Equity": 30_000.0,
+                "Commodity": 0.0,
+                "Currency": 0.0,
+                "Notional": cibc_pre_notional,
+                "NotionalChange": 2_000.0,
+            },
+        ]
+    )
+    all_programs_cprs_ch = pd.DataFrame(
+        [
+            {
+                "Segment": "totals",
+                "Counterparty": "Citibank",
+                "Cash": 0.0,
+                "TIPS": 0.0,
+                "Treasury": 0.0,
+                "Equity": 100_000.0,
+                "Commodity": 0.0,
+                "Currency": 0.0,
+                "Notional": 100_000.0,
+                "NotionalChangeFromPriorMonth": 5_000.0,
+            },
+            {
+                "Segment": "totals",
+                "Counterparty": "CIBC",
+                "Cash": 0.0,
+                "TIPS": 10_000.0,
+                "Treasury": 20_000.0,
+                "Equity": 30_000.0,
+                "Commodity": 0.0,
+                "Currency": 0.0,
+                "Notional": 60_000.0,
+                "NotionalChangeFromPriorMonth": 2_000.0,
+            },
+        ]
+    )
+    ex_trend_totals = pd.DataFrame(
+        [
+            {
+                "counterparty": "Citibank",
+                "TIPS": 0.0,
+                "Treasury": 0.0,
+                "Equity": 50_000.0,
+                "Commodity": 0.0,
+                "Currency": 0.0,
+                "Notional": 50_000.0,
+                "NotionalChange": 0.0,
+            }
+        ]
+    )
+    ex_trend_cprs_ch = pd.DataFrame(
+        [
+            {
+                "Segment": "totals",
+                "Counterparty": "Citibank",
+                "Cash": 0.0,
+                "TIPS": 0.0,
+                "Treasury": 0.0,
+                "Equity": 50_000.0,
+                "Commodity": 0.0,
+                "Currency": 0.0,
+                "Notional": 50_000.0,
+                "NotionalChangeFromPriorMonth": 0.0,
+            }
+        ]
+    )
+    empty_futures = pd.DataFrame(
+        columns=["account", "description", "class", "fcm", "clearing_house", "notional"]
+    )
+    trend_futures = pd.DataFrame(
+        [
+            {
+                "account": "acct-1",
+                "description": "E-Mini",
+                "class": "Equity",
+                "fcm": "FCM A",
+                "clearing_house": "CME",
+                "notional": 25_000.0,
+            }
+        ]
+    )
+    trend_cprs_ch = pd.DataFrame(
+        [
+            {
+                "Segment": "futures",
+                "Counterparty": "CME",
+                "Cash": 0.0,
+                "TIPS": 0.0,
+                "Treasury": 0.0,
+                "Equity": 25_000.0,
+                "Commodity": 0.0,
+                "Currency": 0.0,
+                "Notional": 25_000.0,
+                "NotionalChangeFromPriorMonth": 0.0,
+            }
+        ]
+    )
+    parsed_by_variant: dict[str, dict[str, Any]] = {
+        "all_programs": {
+            "totals": all_programs_totals,
+            "futures": empty_futures.copy(),
+            "cprs_ch": all_programs_cprs_ch,
+        },
+        "ex_trend": {
+            "totals": ex_trend_totals,
+            "futures": empty_futures.copy(),
+            "cprs_ch": ex_trend_cprs_ch,
+        },
+        "trend": {
+            "totals": pd.DataFrame(columns=["counterparty", "Notional", "NotionalChange"]),
+            "futures": trend_futures,
+            "cprs_ch": trend_cprs_ch,
+        },
+    }
+    return config_path, parsed_by_variant
+
+
+def test_weekly_review_reconcile_all_programs_totals_on_a_consistent_basis_after_repo_cash(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Balanced All Programs + Repo Cash fixture passes strict reconciliation; shortfall still fails.
+
+    Uses the existing ``daily_holdings_sample_1.pdf`` fixture to capture pre-overlay
+    and post-overlay totals, verifies both class-breakdown sanity and CPRS-CH
+    totals reconciliation compare operands on the same post-overlay basis and
+    record that basis in audit output, and confirms a real shortfall still triggers
+    the existing strict failure and reconciliation finding.
+    """
+    from counter_risk.parsers.daily_holdings_pdf import parse_daily_holdings_pdf
+
+    holdings_fixture = Path("tests/fixtures/daily_holdings_sample_1.pdf").resolve()
+    fixture_repo_cash = parse_daily_holdings_pdf(holdings_fixture)
+    assert fixture_repo_cash == {
+        "ASL": 300_000.0,
+        "CIBC": 1_250_000.0,
+        "South Street": 150_000.0,
+    }
+    expected_repo_cash_total = sum(fixture_repo_cash.values())
+    assert expected_repo_cash_total == pytest.approx(1_700_000.0)
+
+    # 1) Balanced strict monthly run with existing holdings Repo Cash fixture.
+    balanced_root = tmp_path / "balanced-strict"
+    balanced_root.mkdir()
+    strict_config_path, balanced_parsed = _build_strict_repo_cash_pipeline_inputs(
+        balanced_root,
+        fail_policy="strict",
+        daily_holdings_pdf=holdings_fixture,
+    )
+    pre_overlay_rows = {
+        row["counterparty"]: float(row["Notional"])
+        for row in run_module._records(balanced_parsed["all_programs"]["totals"])
+    }
+    pre_overlay_total = sum(pre_overlay_rows.values())
+    assert pre_overlay_rows == {"Citibank": 100_000.0, "CIBC": 60_000.0}
+    assert pre_overlay_total == pytest.approx(160_000.0)
+
+    captured_adjusted: dict[str, Any] = {}
+    original_compute_metrics = run_module._compute_metrics
+
+    def _capture_adjusted_metrics(
+        parsed_by_variant: dict[str, dict[str, Any]],
+    ) -> tuple[dict[str, list[dict[str, Any]]], dict[str, list[dict[str, Any]]]]:
+        rows = run_module._records(parsed_by_variant["all_programs"]["totals"])
+        captured_adjusted["by_counterparty"] = {
+            row["counterparty"]: {
+                "Cash": run_module._row_numeric_value(row, aliases=("Cash", "cash")),
+                "Notional": float(row["Notional"]),
+            }
+            for row in rows
+        }
+        captured_adjusted["total_notional"] = sum(float(row["Notional"]) for row in rows)
+        return original_compute_metrics(parsed_by_variant)
+
+    monkeypatch.setattr(run_module, "_parse_inputs", lambda _: balanced_parsed)
+    monkeypatch.setattr(run_module, "_compute_metrics", _capture_adjusted_metrics)
+    monkeypatch.setattr(run_module, "_update_historical_outputs", lambda **_: [])
+    monkeypatch.setattr(
+        run_module,
+        "_write_outputs",
+        lambda **_: (
+            [],
+            run_module.PptProcessingResult(status=run_module.PptProcessingStatus.SKIPPED),
+        ),
+    )
+
+    run_dir = run_pipeline(strict_config_path, output_dir=balanced_root / "run")
+    expected_adjusted_total = pre_overlay_total + expected_repo_cash_total
+    assert captured_adjusted["by_counterparty"] == {
+        "Citibank": {"Cash": 0.0, "Notional": 100_000.0},
+        "CIBC": {"Cash": 1_250_000.0, "Notional": 1_310_000.0},
+        "ASL": {"Cash": 300_000.0, "Notional": 300_000.0},
+        "South Street": {"Cash": 150_000.0, "Notional": 150_000.0},
+    }
+    assert captured_adjusted["total_notional"] == pytest.approx(expected_adjusted_total)
+
+    manifest = json.loads((run_dir / "manifest.json").read_text(encoding="utf-8"))
+    reconciliation = manifest["reconciliation_results"]
+    assert reconciliation["status"] == "passed"
+    assert reconciliation["fail_policy"] == "strict"
+    assert reconciliation["total_gap_count"] == 0
+
+    all_programs_recon = reconciliation["by_variant"]["all_programs"]
+    sanity = all_programs_recon["class_breakdown_sanity_check"]
+    assert sanity["status"] == "passed"
+    assert sanity["reporting_basis"] == "post_repo_cash_overlay"
+    assert sanity["included_class_columns"] == [
+        "Cash",
+        "TIPS",
+        "Treasury",
+        "Equity",
+        "Commodity",
+        "Currency",
+    ]
+    assert sanity["checked_row_count"] == 4
+    assert sanity["inconsistent_row_count"] == 0
+    assert sanity["out_of_bounds_row_count"] == 0
+
+    totals_check = all_programs_recon["cprs_ch_totals_check"]
+    assert totals_check["status"] == "passed"
+    assert totals_check["reporting_basis"] == "post_repo_cash_overlay"
+    assert totals_check["mosers_cprs_ch_total_notional"] == pytest.approx(expected_adjusted_total)
+    assert totals_check["computed_total_notional"] == pytest.approx(expected_adjusted_total)
+    assert totals_check["repo_cash_overlay_notional"] == pytest.approx(expected_repo_cash_total)
+    assert totals_check["absolute_difference"] == pytest.approx(0.0)
+
+    # Non-overlay variants keep the source reporting basis.
+    ex_trend_recon = reconciliation["by_variant"]["ex_trend"]
+    assert ex_trend_recon["class_breakdown_sanity_check"]["reporting_basis"] == "source"
+    assert ex_trend_recon["cprs_ch_totals_check"]["reporting_basis"] == "source"
+
+    # 2) Real shortfall control in strict mode: must still halt the monthly run.
+    material_shortfall = 25_000.0
+    shortfall_strict_root = tmp_path / "shortfall-strict"
+    shortfall_strict_root.mkdir()
+    shortfall_strict_config, shortfall_strict_parsed = _build_strict_repo_cash_pipeline_inputs(
+        shortfall_strict_root,
+        fail_policy="strict",
+        daily_holdings_pdf=holdings_fixture,
+        cibc_notional_shortfall=material_shortfall,
+    )
+    monkeypatch.setattr(run_module, "_parse_inputs", lambda _: shortfall_strict_parsed)
+    monkeypatch.setattr(run_module, "_compute_metrics", original_compute_metrics)
+
+    with pytest.raises(RuntimeError, match="Pipeline failed during parse stage") as exc_info:
+        run_pipeline(shortfall_strict_config, output_dir=shortfall_strict_root / "run")
+
+    assert isinstance(exc_info.value.__cause__, ValueError)
+    assert "Reconciliation strict mode failed" in str(exc_info.value.__cause__)
+    assert "reconcile source totals/class breakdown values" in str(exc_info.value)
+
+    # 3) Same real shortfall in warn mode: audit payload reports exact shortfall on post-overlay basis.
+    shortfall_warn_root = tmp_path / "shortfall-warn"
+    shortfall_warn_root.mkdir()
+    shortfall_warn_config, shortfall_warn_parsed = _build_strict_repo_cash_pipeline_inputs(
+        shortfall_warn_root,
+        fail_policy="warn",
+        daily_holdings_pdf=holdings_fixture,
+        cibc_notional_shortfall=material_shortfall,
+    )
+    monkeypatch.setattr(run_module, "_parse_inputs", lambda _: shortfall_warn_parsed)
+
+    warn_run_dir = run_pipeline(shortfall_warn_config, output_dir=shortfall_warn_root / "run")
+    warn_manifest = json.loads((warn_run_dir / "manifest.json").read_text(encoding="utf-8"))
+    warn_recon = warn_manifest["reconciliation_results"]
+    assert warn_recon["status"] == "failed"
+    assert warn_recon["total_gap_count"] == 1
+
+    warn_sanity = warn_recon["by_variant"]["all_programs"]["class_breakdown_sanity_check"]
+    assert warn_sanity["status"] == "failed"
+    assert warn_sanity["reporting_basis"] == "post_repo_cash_overlay"
+    assert warn_sanity["inconsistent_row_count"] == 1
+    assert warn_sanity["sample_issues"]["inconsistent_totals"] == [
+        {
+            "counterparty": "CIBC",
+            "row_index": 2,
+            "class_total": pytest.approx(1_310_000.0),
+            "notional": pytest.approx(1_310_000.0 - material_shortfall),
+            "absolute_difference": pytest.approx(material_shortfall),
+        }
+    ]
+    warn_totals_check = warn_recon["by_variant"]["all_programs"]["cprs_ch_totals_check"]
+    assert warn_totals_check["status"] == "informational"
+    assert warn_totals_check["reporting_basis"] == "post_repo_cash_overlay"
+    assert warn_totals_check["mosers_cprs_ch_total_notional"] == pytest.approx(
+        expected_adjusted_total
+    )
+    assert warn_totals_check["computed_total_notional"] == pytest.approx(
+        expected_adjusted_total - material_shortfall
+    )
+    assert warn_totals_check["absolute_difference"] == pytest.approx(material_shortfall)
+    assert any(
+        finding["code"] == "RECONCILIATION_GAPS" and finding["severity"] == "fail"
+        for finding in warn_manifest["data_quality"]["findings"]
+    )
+    assert any(
+        "Class breakdown sanity check failed" in warning for warning in warn_manifest["warnings"]
+    )
+
+
+def test_reconciliation_post_repo_cash_basis_handles_aliases_pre_rolled_cash_and_mosers_fallback() -> (
+    None
+):
+    """Verify alias-matched Repo Cash, pre-rolled CPRS-CH Cash, and MOSERS-row fallback."""
+    from counter_risk.compute.rollups import apply_repo_cash_to_totals
+    from counter_risk.parsers.daily_holdings_pdf import parse_daily_holdings_pdf
+
+    # Alias-matched Repo Cash from daily_holdings_sample_2.pdf (CIBC alias + new rows).
+    sample_2 = parse_daily_holdings_pdf(Path("tests/fixtures/daily_holdings_sample_2.pdf"))
+    assert sample_2 == {"Buckler": 175_500.0, "CIBC": 200_000.0, "Daiwa": 90_000.0}
+    pre_totals = [
+        {
+            "counterparty": "Canadian Imperial Bank of Commerce",
+            "TIPS": 10.0,
+            "Treasury": 20.0,
+            "Equity": 30.0,
+            "Commodity": 0.0,
+            "Currency": 0.0,
+            "Notional": 60.0,
+            "NotionalChange": 0.0,
+        }
+    ]
+    pre_cprs_ch = [
+        {
+            "Segment": "totals",
+            "Counterparty": "Canadian Imperial Bank of Commerce",
+            "Cash": 0.0,
+            "TIPS": 10.0,
+            "Treasury": 20.0,
+            "Equity": 30.0,
+            "Commodity": 0.0,
+            "Currency": 0.0,
+            "Notional": 60.0,
+        }
+    ]
+    adj_totals = apply_repo_cash_to_totals(pre_totals, sample_2)
+    adj_cprs_ch = run_module._inject_repo_cash_into_cprs_ch(pre_cprs_ch, sample_2)
+
+    sanity = run_module._evaluate_class_breakdown_sanity(
+        parsed_sections={"totals": adj_totals},
+        variant="all_programs",
+        repo_cash_applied=True,
+    )
+    assert sanity["status"] == "passed"
+    assert sanity["reporting_basis"] == "post_repo_cash_overlay"
+
+    ch_check = run_module._evaluate_cprs_ch_totals_reconciliation(
+        parsed_sections={"totals": adj_totals, "cprs_ch": adj_cprs_ch},
+        variant="all_programs",
+        mosers_workbook_path=None,
+        repo_cash_summary={"applied_to_totals": True, "total_cash": sum(sample_2.values())},
+    )
+    assert ch_check["status"] == "passed"
+    assert ch_check["reporting_basis"] == "post_repo_cash_overlay"
+    assert ch_check["mosers_cprs_ch_total_notional"] == pytest.approx(465_560.0)
+    assert ch_check["computed_total_notional"] == pytest.approx(465_560.0)
+    assert ch_check["repo_cash_overlay_notional"] == pytest.approx(465_500.0)
+
+    # Pre-rolled CPRS-CH Cash already reflected in Segment="totals" must not double-count.
+    pre_rolled_check = run_module._evaluate_cprs_ch_totals_reconciliation(
+        parsed_sections={
+            "totals": [
+                {
+                    "counterparty": "CIBC",
+                    "Cash": 50.0,
+                    "TIPS": 10.0,
+                    "Treasury": 0.0,
+                    "Equity": 0.0,
+                    "Commodity": 0.0,
+                    "Currency": 0.0,
+                    "Notional": 60.0,
+                }
+            ],
+            "cprs_ch": [
+                {"Segment": "repo", "Counterparty": "CIBC", "Cash": 50.0, "Notional": 50.0},
+                {"Segment": "totals", "Counterparty": "CIBC", "Cash": 50.0, "Notional": 60.0},
+            ],
+        },
+        variant="all_programs",
+        mosers_workbook_path=None,
+    )
+    assert pre_rolled_check["status"] == "passed"
+    assert pre_rolled_check["mosers_cprs_ch_total_notional"] == pytest.approx(60.0)
+    assert pre_rolled_check["computed_total_notional"] == pytest.approx(60.0)
+    assert pre_rolled_check["repo_cash_overlay_notional"] == pytest.approx(0.0)
+
+    # MOSERS Program row fallback when cprs_ch rows are absent aligns using repo_cash_summary.
+    fixture_path = (
+        Path("tests/fixtures") / "MOSERS Counterparty Risk Summary 12-31-2025 - All Programs.xlsx"
+    )
+    fallback_check = run_module._evaluate_cprs_ch_totals_reconciliation(
+        parsed_sections={
+            "totals": [
+                {"counterparty": "synthetic", "Cash": 1_000.0, "Notional": 50_110.0},
+            ],
+            "futures": [],
+        },
+        variant="all_programs",
+        mosers_workbook_path=fixture_path,
+        repo_cash_summary={"applied_to_totals": True, "total_cash": 1_000.0},
+    )
+    assert fallback_check["status"] == "passed"
+    assert fallback_check["expected_total_source"] == "cprs_ch_mosers_program_row"
+    assert fallback_check["reporting_basis"] == "post_repo_cash_overlay"
+    assert fallback_check["mosers_cprs_ch_total_notional"] == pytest.approx(50_110.0)
+    assert fallback_check["computed_total_notional"] == pytest.approx(50_110.0)
+    assert fallback_check["repo_cash_overlay_notional"] == pytest.approx(1_000.0)
