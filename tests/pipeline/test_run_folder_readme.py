@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import re
+import shutil
 from datetime import date
 from pathlib import Path
 
@@ -13,6 +14,11 @@ from counter_risk.pipeline.ppt_naming import PptOutputNames, resolve_ppt_output_
 from counter_risk.pipeline.run_folder_outputs import (
     RunFolderReadmePptOutputs,
     build_run_folder_readme_content,
+    rebuild_run_folder_readme_for_authoritative_verdict,
+)
+from counter_risk.runner_launch import (
+    data_quality_status_label,
+    resolve_run_folder_data_quality_color,
 )
 
 
@@ -213,3 +219,32 @@ def test_run_folder_readme_creation_differs_for_master_success_and_failure(
     )
 
     assert (run_dir / "README.txt").exists() is expect_readme
+
+
+@pytest.mark.parametrize(
+    ("fixture_name", "expected_color", "expect_send_guidance"),
+    [
+        ("green_run", "GREEN", True),
+        ("yellow_run", "YELLOW", True),
+        ("red_run", "RED", False),
+    ],
+)
+def test_named_fixture_run_readme_matches_authoritative_data_quality_verdict(
+    tmp_path: Path,
+    fixture_name: str,
+    expected_color: str,
+    expect_send_guidance: bool,
+) -> None:
+    source = Path("tests/fixtures/runs") / fixture_name
+    run_dir = tmp_path / fixture_name
+    shutil.copytree(source, run_dir)
+    assert resolve_run_folder_data_quality_color(run_dir) == expected_color
+    assert rebuild_run_folder_readme_for_authoritative_verdict(run_dir) is True
+    readme = (run_dir / "README.txt").read_text(encoding="utf-8")
+    label = data_quality_status_label(expected_color)
+    assert f"Data quality: {label}" in readme
+    if expect_send_guidance:
+        assert "Send this file to recipients:" in readme
+    else:
+        assert "Send this file to recipients:" not in readme
+        assert "Do not send distribution outputs" in readme

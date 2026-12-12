@@ -506,6 +506,39 @@ def read_overall_status_color(summary_path: str | Path) -> str:
     return ""
 
 
+_MANIFEST_STATUS_COLORS = {"info": "GREEN", "warn": "YELLOW", "fail": "RED"}
+
+
+def read_manifest_data_quality_color(run_dir: Path) -> str:
+    """Map manifest.data_quality.overall_status to a Runner color label."""
+    manifest_path = run_dir / _MANIFEST_FILENAME
+    try:
+        payload = json.loads(manifest_path.read_text(encoding="utf-8"))
+    except (OSError, UnicodeError, json.JSONDecodeError):
+        return ""
+    if not isinstance(payload, dict):
+        return ""
+    data_quality = payload.get("data_quality")
+    if not isinstance(data_quality, dict):
+        return ""
+    status = data_quality.get("overall_status")
+    if not isinstance(status, str):
+        return ""
+    return _MANIFEST_STATUS_COLORS.get(status.strip().lower(), "")
+
+
+def resolve_run_folder_data_quality_color(run_dir: Path) -> str:
+    """Resolve the operator-facing verdict for a run folder.
+
+    ``DATA_QUALITY_SUMMARY.txt`` is authoritative when present; manifest
+    ``data_quality.overall_status`` is used only as a readback fallback.
+    """
+    color = read_overall_status_color(run_dir / _DATA_QUALITY_SUMMARY_FILENAME)
+    if color:
+        return color
+    return read_manifest_data_quality_color(run_dir)
+
+
 def data_quality_status_label(status_color: str) -> str:
     """Map a status color string to a Runner UI display label."""
     return _STATUS_COLOR_LABELS.get(status_color.upper(), "")

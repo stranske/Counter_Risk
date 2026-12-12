@@ -3,8 +3,16 @@
 from __future__ import annotations
 
 import re
+import shutil
 from pathlib import Path
 
+import pytest
+
+from counter_risk.cli import _print_run_folder_data_quality_verdict
+from counter_risk.pipeline.run_folder_outputs import (
+    rebuild_run_folder_readme_for_authoritative_verdict,
+)
+from counter_risk.runner_launch import resolve_run_folder_data_quality_color
 from scripts import extract_vba_modules
 
 
@@ -144,7 +152,11 @@ def test_runner_vba_module_reads_data_quality_status_and_writes_colored_cell() -
 def test_runner_vba_run_mode_click_writes_data_quality_status_after_success() -> None:
     module_source = _module_source()
 
-    assert "WriteDataQualityStatus outputDir" in module_source
+    assert "WriteDataQualityStatusForSelectedDate selectedDate" in module_source
+    assert "RunModeClickError:" in module_source
+    assert module_source.index(
+        "WriteDataQualityStatusForSelectedDate selectedDate"
+    ) < module_source.index("RunModeClickError:")
 
 
 def test_runner_vba_module_defines_public_entrypoints() -> None:
@@ -222,6 +234,40 @@ def test_runner_vba_ask_about_directs_operators_to_counter_risk_gui() -> None:
     assert "Use counter-risk gui." in module_source
     assert "MsgBox operatorMessage" in module_source
     assert "WriteResult operatorMessage" in module_source
+
+
+def test_weekly_review_report_one_final_data_quality_verdict_across_the_monthly_run_surfaces(
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    module_source = _module_source()
+    assert "Private Sub WriteDataQualityStatusForSelectedDate" in module_source
+    assert "runFolder = ResolveExistingOutputDir(ResolveRepoRoot(), selectedDate)" in module_source
+    assert "WriteDataQualityStatusForSelectedDate selectedDate" in module_source
+
+    fixtures = (
+        ("green_run", "GREEN", "GREEN - Safe to send", True),
+        ("yellow_run", "YELLOW", "YELLOW - Review warnings", True),
+        ("red_run", "RED", "RED - Do not send", False),
+    )
+    for fixture_name, color, label, expect_send in fixtures:
+        source = Path("tests/fixtures/runs") / fixture_name
+        run_dir = tmp_path / fixture_name
+        shutil.copytree(source, run_dir)
+        assert resolve_run_folder_data_quality_color(run_dir) == color
+        assert rebuild_run_folder_readme_for_authoritative_verdict(run_dir) is True
+        readme = (run_dir / "README.txt").read_text(encoding="utf-8")
+        assert f"Data quality: {label}" in readme
+        if expect_send:
+            assert "Send this file to recipients:" in readme
+        else:
+            assert "Send this file to recipients:" not in readme
+
+    red_dir = tmp_path / "red_run_cli"
+    shutil.copytree(Path("tests/fixtures/runs/red_run"), red_dir)
+    _print_run_folder_data_quality_verdict(red_dir)
+    cli_output = capsys.readouterr().out
+    assert "Data quality: RED - Do not send" in cli_output
 
 
 def test_runner_workbook_embeds_runnerlaunch_entrypoints_in_vba_project() -> None:

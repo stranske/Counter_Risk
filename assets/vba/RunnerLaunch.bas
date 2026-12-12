@@ -527,13 +527,15 @@ Private Sub RunModeClick(ByVal runMode As String)
     outputDir = ResolveOutputDir(ResolveRepoRoot(), selectedDate)
     command = BuildCommand(runMode, selectedDate, outputDir)
     If LenB(command) = 0 Then
+        WriteDataQualityStatusForSelectedDate selectedDate
         Exit Sub
     End If
     WriteResult "Success"
-    WriteDataQualityStatus outputDir
+    WriteDataQualityStatusForSelectedDate selectedDate
     Exit Sub
 
 RunModeClickError:
+    WriteDataQualityStatusForSelectedDate selectedDate
     WriteResult "Error " & CStr(Err.Number) & ": " & Err.Description
 End Sub
 
@@ -666,6 +668,12 @@ Private Function BuildErrorStatus( _
     status.ExitCode = -1
     BuildErrorStatus = status
 End Function
+
+Private Sub WriteDataQualityStatusForSelectedDate(ByVal selectedDate As String)
+    Dim runFolder As String
+    runFolder = ResolveExistingOutputDir(ResolveRepoRoot(), selectedDate)
+    WriteDataQualityStatus runFolder
+End Sub
 
 Private Sub WriteDataQualityStatus(ByVal outputDir As String)
     Dim summaryPath As String

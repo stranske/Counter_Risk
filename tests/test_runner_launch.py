@@ -26,6 +26,8 @@ from counter_risk.runner_launch import (
     open_ppt_output_folder,
     read_overall_status_color,
     resolve_data_quality_summary_path,
+    resolve_run_folder_data_quality_color,
+    read_manifest_data_quality_color,
     resolve_manifest_path,
     resolve_output_dir,
     resolve_output_root,
@@ -419,6 +421,21 @@ def test_read_overall_status_color_returns_empty_for_no_status_marker(tmp_path: 
     summary.write_text("Some text without a status marker.\n", encoding="utf-8")
 
     assert read_overall_status_color(summary) == ""
+
+
+def test_resolve_run_folder_data_quality_color_prefers_summary_over_manifest(
+    tmp_path: Path,
+) -> None:
+    (tmp_path / "DATA_QUALITY_SUMMARY.txt").write_text(
+        "Overall status: WARN (YELLOW) - Review warnings before sending.\n",
+        encoding="utf-8",
+    )
+    (tmp_path / "manifest.json").write_text(
+        '{"data_quality": {"overall_status": "fail"}}',
+        encoding="utf-8",
+    )
+    assert resolve_run_folder_data_quality_color(tmp_path) == "YELLOW"
+    assert read_manifest_data_quality_color(tmp_path) == "RED"
 
 
 @pytest.mark.parametrize(
