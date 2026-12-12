@@ -119,7 +119,7 @@ def _resolve_provider(provider: str | None, *, force_openai: bool) -> tuple[str 
 
 def _default_slots() -> list[SlotDefinition]:
     return [
-        SlotDefinition(name="slot1", provider=PROVIDER_OPENAI, model="gpt-5.2"),
+        SlotDefinition(name="slot1", provider=PROVIDER_OPENAI, model="gpt-5.5"),
         SlotDefinition(name="slot2", provider=PROVIDER_ANTHROPIC, model="claude-sonnet-5-5"),
         SlotDefinition(name="slot3", provider=PROVIDER_GITHUB, model=DEFAULT_MODEL),
     ]

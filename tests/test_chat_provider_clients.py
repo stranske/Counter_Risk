@@ -408,13 +408,21 @@ def test_build_provider_model_registry_uses_safe_defaults_for_empty_catalog(
     )
 
     assert registry.provider_models == {
-        "openai": {"gpt-5.2"},
+        "openai": {"gpt-5.5"},
         "anthropic": {"claude-sonnet-5-5"},
     }
-    assert registry.provider_model_required_env_keys["openai"]["gpt-5.2"] == (
+    assert registry.provider_model_required_env_keys["openai"]["gpt-5.5"] == (
         "GITHUB_TOKEN",
         "OPENAI_API_KEY",
     )
+
+
+def test_default_slot1_model_is_current_openai_pin() -> None:
+    from counter_risk.chat.providers import langchain_runtime as runtime
+
+    slot1 = runtime._default_slots()[0]
+    assert slot1.name == "slot1"
+    assert slot1.model == "gpt-5.5"
 
 
 @pytest.mark.parametrize(

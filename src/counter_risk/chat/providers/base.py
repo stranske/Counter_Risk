@@ -59,7 +59,7 @@ def build_provider_model_registry(
     anthropic_models = set(slot_catalog.get(PROVIDER_ANTHROPIC, set()))
 
     if not openai_models:
-        openai_models.add("gpt-5.2")
+        openai_models.add("gpt-5.5")
     if not anthropic_models:
         anthropic_models.add("claude-sonnet-5-5")
 
