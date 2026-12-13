@@ -14,6 +14,10 @@ from counter_risk.config import WorkflowConfig, load_config
 from counter_risk.io.discover import discover_workflow_inputs, resolve_discovery_selections
 from counter_risk.logging import configure_logging
 from counter_risk.pipeline import run_fixture_replay, run_pipeline_with_config
+from counter_risk.runner_launch import (
+    data_quality_status_label,
+    resolve_run_folder_data_quality_color,
+)
 from counter_risk.runtime_paths import resolve_runtime_path
 
 
@@ -304,6 +308,9 @@ def _gui_command(args: argparse.Namespace) -> int:
         except Exception as exc:
             print(format_gui_run_failure(exit_code=1, message=str(exc)))
             return 1
+        _print_run_folder_data_quality_verdict(
+            cast(Path | None, getattr(result, "output_dir", None))
+        )
         if result.exit_code == 0:
             print("Counter Risk GUI headless run completed.")
             return 0
@@ -392,6 +399,7 @@ def _run_with_discovery(args: argparse.Namespace) -> int:
             f"selected profile: {formatting_profile}"
         )
 
+    _print_run_folder_data_quality_verdict(run_dir)
     print(f"\nCounter Risk discovery run completed: {run_dir}")
     return 0
 
@@ -438,11 +446,23 @@ def _run_workflow_mode(args: argparse.Namespace) -> int:
                 "Note: formatting profile applied to supported output formatters; "
                 f"selected profile: {formatting_profile}"
             )
+        _print_run_folder_data_quality_verdict(run_dir)
         print(f"Counter Risk run completed: {run_dir}")
         return 0
     except Exception as exc:
+        output_dir = cast(Path | None, getattr(args, "output_dir", None))
+        if output_dir is not None:
+            _print_run_folder_data_quality_verdict(output_dir)
         print(f"Counter Risk run failed: {exc}")
         return 1
+
+
+def _print_run_folder_data_quality_verdict(run_dir: Path | None) -> None:
+    if run_dir is None:
+        return
+    label = data_quality_status_label(resolve_run_folder_data_quality_color(run_dir))
+    if label:
+        print(f"Data quality: {label}")
 
 
 def _format_discovery_dry_run(*, config: WorkflowConfig, as_of_date: date) -> str:

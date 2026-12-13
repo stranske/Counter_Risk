@@ -25,9 +25,11 @@ from counter_risk.runner_launch import (
     data_quality_status_label,
     format_gui_run_failure,
     parse_as_of_month,
+    read_manifest_data_quality_color,
     read_overall_status_color,
     resolve_existing_output_dir,
     resolve_output_dir,
+    resolve_run_folder_data_quality_color,
 )
 from counter_risk.runtime_paths import resolve_runtime_path
 
@@ -279,11 +281,8 @@ def execute_gui_run(
         )
     data_quality_color = ""
     data_quality_status = ""
-    if exit_code == 0:
-        data_quality_color = _read_data_quality_status_color(output_dir)
-        data_quality_status = data_quality_status_label(data_quality_color)
-    elif output_dir is not None:
-        data_quality_color = _read_manifest_data_quality_color(output_dir)
+    if output_dir is not None:
+        data_quality_color = resolve_run_folder_data_quality_color(output_dir)
         data_quality_status = data_quality_status_label(data_quality_color)
     return GuiRunResult(
         exit_code=exit_code,
@@ -320,20 +319,7 @@ def _read_data_quality_status_color(output_dir: Path | None) -> str:
 
 
 def _read_manifest_data_quality_color(run_dir: Path) -> str:
-    manifest_path = run_dir / "manifest.json"
-    try:
-        payload = json.loads(manifest_path.read_text(encoding="utf-8"))
-    except (OSError, UnicodeError, json.JSONDecodeError):
-        return ""
-    if not isinstance(payload, dict):
-        return ""
-    data_quality = payload.get("data_quality")
-    if not isinstance(data_quality, dict):
-        return ""
-    status = data_quality.get("overall_status")
-    if not isinstance(status, str):
-        return ""
-    return {"info": "GREEN", "warn": "YELLOW", "fail": "RED"}.get(status.strip().lower(), "")
+    return read_manifest_data_quality_color(run_dir)
 
 
 def _load_limit_breach_banner(run_dir: Path) -> str | None:

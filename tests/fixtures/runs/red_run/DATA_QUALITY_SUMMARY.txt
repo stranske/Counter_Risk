@@ -1,0 +1,8 @@
+Counterparty Risk Data Quality Summary
+
+As-of date: 2026-01-31
+Run date: 2026-02-01
+Overall status: FAIL (RED) - Do not send until failing checks are resolved.
+
+Findings by category:
+- limits
