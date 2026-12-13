@@ -7669,6 +7669,7 @@ def test_reconciliation_post_repo_cash_basis_handles_aliases_pre_rolled_cash_and
         },
         variant="all_programs",
         mosers_workbook_path=None,
+        repo_cash_summary={"applied_to_totals": True},
     )
     assert pre_rolled_check["status"] == "passed"
     assert pre_rolled_check["mosers_cprs_ch_total_notional"] == pytest.approx(60.0)
@@ -7696,3 +7697,192 @@ def test_reconciliation_post_repo_cash_basis_handles_aliases_pre_rolled_cash_and
     assert fallback_check["mosers_cprs_ch_total_notional"] == pytest.approx(50_110.0)
     assert fallback_check["computed_total_notional"] == pytest.approx(50_110.0)
     assert fallback_check["repo_cash_overlay_notional"] == pytest.approx(1_000.0)
+
+
+def test_reconciliation_basis_guards_zero_cash_case_insensitive_keys_and_non_totals_ch() -> None:
+    """Zero-Cash non-overlay stays on source basis; case-insensitive and non-totals CH align."""
+    from counter_risk.compute.rollups import apply_repo_cash_to_totals
+
+    # 1) Zero Cash without overlay (all_programs and ex_trend) keeps source basis and ignores repo rows.
+    for variant in ("all_programs", "ex_trend"):
+        zero_cash_sections = {
+            "totals": [
+                {
+                    "counterparty": "Citibank",
+                    "Cash": 0.0,
+                    "TIPS": 0.0,
+                    "Treasury": 0.0,
+                    "Equity": 100.0,
+                    "Commodity": 0.0,
+                    "Currency": 0.0,
+                    "Notional": 100.0,
+                }
+            ],
+            "cprs_ch": [
+                {"Segment": "totals", "Counterparty": "Citigroup", "Cash": 0.0, "Notional": 100.0},
+                {"Segment": "repo", "Counterparty": "Citigroup", "Cash": 35.0, "Notional": 35.0},
+            ],
+        }
+        sanity = run_module._evaluate_class_breakdown_sanity(
+            parsed_sections=zero_cash_sections,
+            variant=variant,
+            repo_cash_applied=False,
+        )
+        assert sanity["status"] == "passed"
+        assert sanity["reporting_basis"] == "source"
+        assert "Cash" not in sanity["included_class_columns"]
+
+        ch_check = run_module._evaluate_cprs_ch_totals_reconciliation(
+            parsed_sections=zero_cash_sections,
+            variant=variant,
+            mosers_workbook_path=None,
+        )
+        assert ch_check["status"] == "passed"
+        assert ch_check["reporting_basis"] == "source"
+        assert ch_check["mosers_cprs_ch_total_notional"] == pytest.approx(100.0)
+        assert ch_check["computed_total_notional"] == pytest.approx(100.0)
+        assert "repo_cash_overlay_notional" not in ch_check
+
+    # 2) With a recorded overlay, fallback matching adjusts Cash-bearing rows and
+    #    matches unmapped counterparties case-insensitively without double-counting pre-rolled Cash.
+    mixed_check = run_module._evaluate_cprs_ch_totals_reconciliation(
+        parsed_sections={
+            "totals": [
+                {"counterparty": "Citibank", "Cash": 0.0, "Notional": 100.0},
+                {"counterparty": "BUCKLER", "Cash": 80.0, "Notional": 120.0},
+            ],
+            "cprs_ch": [
+                {"Segment": "Totals", "Counterparty": "Citigroup", "Cash": 0.0, "Notional": 100.0},
+                {"Segment": "Totals", "Counterparty": "Buckler", "Cash": 20.0, "Notional": 60.0},
+                {"Segment": "repo", "Counterparty": "Citigroup", "Cash": 35.0, "Notional": 35.0},
+                {"Segment": "repo", "Counterparty": "BUCKLER", "Cash": 80.0, "Notional": 80.0},
+            ],
+        },
+        variant="all_programs",
+        mosers_workbook_path=None,
+        repo_cash_summary={"applied_to_totals": True},
+    )
+    assert mixed_check["status"] == "passed"
+    assert mixed_check["reporting_basis"] == "post_repo_cash_overlay"
+    assert mixed_check["mosers_cprs_ch_total_notional"] == pytest.approx(220.0)
+    assert mixed_check["computed_total_notional"] == pytest.approx(220.0)
+    assert mixed_check["repo_cash_overlay_notional"] == pytest.approx(60.0)
+
+    # 3) Non-totals CPRS-CH (swaps + repo only) with in-place repo update and appended repo row.
+    overlay = {"CIBC": 200.0, "ASL": 300.0}
+    adj_totals = apply_repo_cash_to_totals(
+        [
+            {
+                "counterparty": "CIBC",
+                "TIPS": 10.0,
+                "Treasury": 20.0,
+                "Equity": 30.0,
+                "Commodity": 0.0,
+                "Currency": 0.0,
+                "Notional": 60.0,
+                "NotionalChange": 0.0,
+            }
+        ],
+        overlay,
+    )
+    adj_ch = run_module._inject_repo_cash_into_cprs_ch(
+        [
+            {"Segment": "swaps", "Counterparty": "CIBC", "Cash": 0.0, "Notional": 60.0},
+            {"Segment": "repo", "Counterparty": "CIBC", "Cash": 10.0, "Notional": 10.0},
+        ],
+        overlay,
+    )
+    non_totals_check = run_module._evaluate_cprs_ch_totals_reconciliation(
+        parsed_sections={
+            "totals": adj_totals,
+            "cprs_ch": adj_ch,
+            "repo_cash_overlay_counterparties": {"CIBC", "ASL"},
+        },
+        variant="all_programs",
+        mosers_workbook_path=None,
+        repo_cash_summary={"applied_to_totals": True, "total_cash": 500.0},
+    )
+    assert non_totals_check["status"] == "passed"
+    assert non_totals_check["reporting_basis"] == "post_repo_cash_overlay"
+    assert non_totals_check["mosers_cprs_ch_total_notional"] == pytest.approx(560.0)
+    assert non_totals_check["computed_total_notional"] == pytest.approx(560.0)
+    assert non_totals_check["repo_cash_overlay_notional"] == pytest.approx(500.0)
+
+
+@pytest.mark.parametrize("source_cash", [0.0, 10.0])
+def test_reconciliation_source_cash_does_not_imply_a_repo_cash_overlay(source_cash: float) -> None:
+    sections = {
+        "totals": [{"counterparty": "CIBC", "Cash": source_cash, "TIPS": 100.0, "Notional": 100.0}],
+        "cprs_ch": [
+            {"Segment": "totals", "Counterparty": "CIBC", "Cash": source_cash, "Notional": 100.0},
+            {"Segment": "repo", "Counterparty": "CIBC", "Cash": 35.0, "Notional": 35.0},
+        ],
+    }
+    classes = run_module._evaluate_class_breakdown_sanity(
+        parsed_sections=sections, variant="all_programs", repo_cash_applied=False
+    )
+    totals = run_module._evaluate_cprs_ch_totals_reconciliation(
+        parsed_sections=sections,
+        variant="all_programs",
+        mosers_workbook_path=None,
+        repo_cash_summary={"applied_to_totals": False},
+    )
+    assert classes["reporting_basis"] == totals["reporting_basis"] == "source"
+    assert classes["status"] == totals["status"] == "passed"
+    assert "Cash" not in classes["included_class_columns"]
+    assert totals["mosers_cprs_ch_total_notional"] == totals["computed_total_notional"] == 100.0
+    assert "repo_cash_overlay_notional" not in totals
+
+
+@pytest.mark.parametrize("case", ["signed_exposure", "ch_only_position"])
+def test_strict_repo_cash_reconciliation_retains_source_scope(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, case: str
+) -> None:
+    import pandas as pd
+
+    config_path, parsed = _build_strict_repo_cash_pipeline_inputs(
+        tmp_path,
+        fail_policy="strict",
+        daily_holdings_pdf=Path("tests/fixtures/daily_holdings_sample_1.pdf").resolve(),
+    )
+    all_programs = parsed["all_programs"]
+    cprs = all_programs["cprs_ch"]
+    if case == "signed_exposure":
+        fcm = all_programs["totals"]
+        fields = ["TIPS", "Treasury", "Equity", "Notional"]
+        fcm.loc[fcm["counterparty"] == "CIBC", fields] = [
+            -10_000.0,
+            -20_000.0,
+            -30_000.0,
+            -60_000.0,
+        ]
+        cprs.loc[cprs["Counterparty"] == "CIBC", fields] = [
+            -10_000.0,
+            -20_000.0,
+            -30_000.0,
+            -60_000.0,
+        ]
+        expected = 1_740_000.0
+    else:
+        direct = cprs[cprs["Counterparty"] == "CIBC"].copy()
+        direct.loc[:, ["Counterparty", "Notional"]] = ["ASL", 500_000.0]
+        all_programs["cprs_ch"] = pd.concat([cprs, direct], ignore_index=True)
+        expected = 1_860_000.0
+
+    monkeypatch.setattr(run_module, "_parse_inputs", lambda _: parsed)
+    monkeypatch.setattr(run_module, "_update_historical_outputs", lambda **_: [])
+    monkeypatch.setattr(
+        run_module,
+        "_write_outputs",
+        lambda **_: (
+            [],
+            run_module.PptProcessingResult(status=run_module.PptProcessingStatus.SKIPPED),
+        ),
+    )
+    run_dir = run_pipeline(config_path, output_dir=tmp_path / "run")
+    manifest = json.loads((run_dir / "manifest.json").read_text(encoding="utf-8"))
+    checks = manifest["reconciliation_results"]["by_variant"]["all_programs"]
+    assert checks["class_breakdown_sanity_check"]["status"] == "passed"
+    totals = checks["cprs_ch_totals_check"]
+    assert totals["reporting_basis"] == "post_repo_cash_overlay"
+    assert totals["mosers_cprs_ch_total_notional"] == totals["computed_total_notional"] == expected
