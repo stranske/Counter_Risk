@@ -1357,17 +1357,30 @@ def _inject_repo_cash_into_cprs_ch(
 ) -> list[dict[str, Any]]:
     """Upsert one Repo row per authoritative STIF cash key, collapsing duplicates.
 
-    Returns a list of record dicts (the historical append and reconciliation both
-    read cprs_ch via ``_records``, which accepts a list of mappings).
+    Same-canonical aliases follow last-wins semantics while distinct canonical
+    names that differ only by letter case are summed (matching
+    ``apply_repo_cash_to_totals``) so one canonical name never overwrites
+    another. Returns a list of record dicts (the historical append and
+    reconciliation both read cprs_ch via ``_records``, which accepts a list of
+    mappings).
     """
 
-    authoritative_cash: dict[str, tuple[str, float]] = {}
+    by_canonical: dict[str, tuple[str, float]] = {}
     for raw_counterparty, raw_amount in repo_cash_by_counterparty.items():
         counterparty = str(raw_counterparty).strip()
         if counterparty:
-            key = _reconciliation_counterparty_key(counterparty)
-            if key:
-                authoritative_cash[key] = (counterparty, float(raw_amount))
+            canonical = _normalize_series_label_for_matching(counterparty)
+            if canonical:
+                by_canonical[canonical] = (counterparty, float(raw_amount))
+
+    authoritative_cash: dict[str, tuple[str, float]] = {}
+    for canonical, (counterparty, amount) in by_canonical.items():
+        key = canonical.casefold()
+        if key in authoritative_cash:
+            existing_counterparty, existing_amount = authoritative_cash[key]
+            authoritative_cash[key] = (existing_counterparty, existing_amount + amount)
+        else:
+            authoritative_cash[key] = (counterparty, amount)
 
     # Historical Cash aggregates every Repo row by normalized name. Retain only
     # the first row for each authoritative key, replacing its Cash and preserving

@@ -316,6 +316,21 @@ def test_apply_repo_cash_to_totals_matches_unmapped_counterparty_case_insensitiv
     assert float(updated[0]["Notional"]) == pytest.approx(175_540.0)
     assert float(updated[0]["NotionalChange"]) == pytest.approx(175_502.0)
 
+    combined = _as_records(
+        apply_repo_cash_to_totals(totals_rows, {"Buckler": 100.0, "BUCKLER": 200.0})
+    )
+    assert len(combined) == 1
+    assert combined[0]["counterparty"] == "Buckler"
+    assert float(combined[0]["Cash"]) == pytest.approx(300.0)
+    assert float(combined[0]["Notional"]) == pytest.approx(340.0)
+    assert float(combined[0]["NotionalChange"]) == pytest.approx(302.0)
+
+    appended = _as_records(apply_repo_cash_to_totals([], {"Buckler": 100.0, "BUCKLER": 200.0}))
+    assert len(appended) == 1
+    assert appended[0]["counterparty"] == "Buckler"
+    assert float(appended[0]["Cash"]) == pytest.approx(300.0)
+    assert float(appended[0]["Notional"]) == pytest.approx(300.0)
+
 
 def test_apply_repo_cash_to_totals_rejects_non_numeric_repo_cash() -> None:
     with pytest.raises(ValueError, match="must be numeric"):

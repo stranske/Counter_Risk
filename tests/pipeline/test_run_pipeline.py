@@ -8144,3 +8144,48 @@ def test_reconciliation_post_repo_cash_non_totals_non_cash_repo_summary_fallback
     assert buckler_sanity["status"] == "passed"
     assert buckler_sanity["reporting_basis"] == "post_repo_cash_overlay"
     assert buckler_sanity["checked_row_count"] == 1
+
+    # 4) Case-variant overlay keys accumulate consistently across totals, CPRS-CH Repo, and reconciliation.
+    variant_overlay = {"Buckler": 100.0, "BUCKLER": 200.0}
+    variant_totals = apply_repo_cash_to_totals(buckler_source, variant_overlay)
+    variant_ch = run_module._inject_repo_cash_into_cprs_ch(
+        [
+            {"Segment": "totals", "Counterparty": "Buckler", "Cash": 0.0, "Notional": 40.0},
+            {"Segment": "repo", "Counterparty": "Buckler", "Cash": 10.0, "Notional": 10.0},
+        ],
+        variant_overlay,
+    )
+    assert [row for row in variant_ch if row["Segment"] == "repo"] == [
+        {"Segment": "repo", "Counterparty": "Buckler", "Cash": 300.0, "Notional": 10.0}
+    ]
+    appended_variant_ch = run_module._inject_repo_cash_into_cprs_ch([], variant_overlay)
+    assert len(appended_variant_ch) == 1
+    assert appended_variant_ch[0]["Counterparty"] == "Buckler"
+    assert appended_variant_ch[0]["Cash"] == pytest.approx(300.0)
+    assert appended_variant_ch[0]["Notional"] == pytest.approx(300.0)
+
+    variant_sanity = run_module._evaluate_class_breakdown_sanity(
+        parsed_sections={"totals": variant_totals},
+        variant="all_programs",
+        repo_cash_applied=True,
+        source_totals=buckler_source,
+    )
+    assert variant_sanity["status"] == "passed"
+    assert variant_sanity["reporting_basis"] == "post_repo_cash_overlay"
+
+    variant_check = run_module._evaluate_cprs_ch_totals_reconciliation(
+        parsed_sections={
+            "totals": variant_totals,
+            "cprs_ch": variant_ch,
+            "repo_cash_overlay_counterparties": {"buckler"},
+        },
+        variant="all_programs",
+        mosers_workbook_path=None,
+        repo_cash_summary={"applied_to_totals": True, "total_cash": 300.0},
+        source_totals=buckler_source,
+    )
+    assert variant_check["status"] == "passed"
+    assert variant_check["reporting_basis"] == "post_repo_cash_overlay"
+    assert variant_check["mosers_cprs_ch_total_notional"] == pytest.approx(340.0)
+    assert variant_check["computed_total_notional"] == pytest.approx(340.0)
+    assert variant_check["repo_cash_overlay_notional"] == pytest.approx(300.0)
