@@ -1334,8 +1334,9 @@ def _apply_daily_holdings_repo_cash(
             all_programs_sections["cprs_ch"], repo_cash_by_counterparty
         )
         all_programs_sections["repo_cash_overlay_counterparties"] = {
-            _normalize_series_label_for_matching(counterparty)
+            key
             for counterparty in repo_cash_by_counterparty
+            if (key := _reconciliation_counterparty_key(counterparty))
         }
     warnings.append(
         "Applied Repo Cash values to all_programs totals "
@@ -4568,7 +4569,11 @@ def _select_primary_cprs_ch_records(
     already the complete per-clearing-house view).
     """
 
-    totals = [record for record in cprs_ch_records if record.get("Segment") == "totals"]
+    totals = [
+        record
+        for record in cprs_ch_records
+        if str(record.get("Segment", "")).strip().lower() == "totals"
+    ]
     return totals if totals else cprs_ch_records
 
 
@@ -5244,8 +5249,9 @@ def _evaluate_class_breakdown_sanity(
             "message": f"Class breakdown sanity check skipped for variant {variant!r}: no totals rows",
         }
 
-    include_cash_in_basis = repo_cash_applied or any(
-        _record_has_cash_value(record) for record in totals_records
+    include_cash_in_basis = repo_cash_applied or (
+        variant == "all_programs"
+        and any(_record_has_nonzero_cash_value(record) for record in totals_records)
     )
     reporting_basis = (
         _RECONCILIATION_BASIS_POST_REPO_CASH
@@ -5340,10 +5346,19 @@ def _has_finite_numeric_value(value: Any) -> bool:
         return False
 
 
-def _record_has_cash_value(record: Mapping[str, Any]) -> bool:
-    return _has_finite_numeric_value(record.get("Cash")) or _has_finite_numeric_value(
-        record.get("cash")
-    )
+def _record_has_nonzero_cash_value(record: Mapping[str, Any]) -> bool:
+    cash_val = _finite_cash_value(record)
+    if cash_val is None:
+        return False
+    return abs(cash_val) > _CLASS_BREAKDOWN_TOTAL_TOLERANCE
+
+
+def _reconciliation_counterparty_key(raw_name: Any) -> str:
+    cleaned = str(raw_name or "").strip()
+    if not cleaned:
+        return ""
+    normalized = _normalize_series_label_for_matching(cleaned)
+    return (normalized or cleaned).casefold()
 
 
 def _counterparty_match_keys(raw_name: Any) -> set[str]:
@@ -5351,9 +5366,9 @@ def _counterparty_match_keys(raw_name: Any) -> set[str]:
     if not cleaned:
         return set()
     keys = {cleaned.casefold()}
-    normalized = _normalize_series_label_for_matching(cleaned)
-    if normalized:
-        keys.add(normalized)
+    reconciliation_key = _reconciliation_counterparty_key(cleaned)
+    if reconciliation_key:
+        keys.add(reconciliation_key)
     return keys
 
 
@@ -5413,7 +5428,9 @@ def _evaluate_cprs_ch_totals_reconciliation(
     repo_cash_applied = variant == "all_programs" and bool(
         (repo_cash_summary or {}).get("applied_to_totals")
     )
-    totals_has_cash = any(_record_has_cash_value(record) for record in totals_records)
+    totals_has_nonzero_cash = variant == "all_programs" and any(
+        _record_has_nonzero_cash_value(record) for record in totals_records
+    )
     repo_cash_adjustment = 0.0
     reporting_basis = _RECONCILIATION_BASIS_SOURCE
 
@@ -5456,13 +5473,26 @@ def _evaluate_cprs_ch_totals_reconciliation(
             for record in cprs_ch_records
             if str(record.get("Segment", "")).strip().lower() == "repo"
         ]
-        if totals_records and (repo_cash_applied or totals_has_cash):
+        if totals_records and (repo_cash_applied or totals_has_nonzero_cash):
+            raw_overlay_counterparties = parsed_sections.get("repo_cash_overlay_counterparties")
+            if raw_overlay_counterparties is not None:
+                eligible_overlay_keys = {
+                    key
+                    for counterparty in raw_overlay_counterparties
+                    if (key := _reconciliation_counterparty_key(counterparty))
+                }
+            else:
+                eligible_overlay_keys = {
+                    key
+                    for record in totals_records
+                    if _record_has_nonzero_cash_value(record)
+                    and (key := _reconciliation_counterparty_key(record.get("counterparty")))
+                }
             if has_totals_segment and repo_records:
                 # Repo Cash is applied to All Programs totals and injected into
                 # CPRS-CH's repo segment (without modifying CPRS-CH's primary
                 # "totals" rollup). Include the unrolled Cash from rows touched
                 # by the overlay for counterparties covered by FCM totals.
-                overlay_counterparties = parsed_sections.get("repo_cash_overlay_counterparties")
                 primary_cash_by_key: dict[str, float] = {}
                 for record in primary_records:
                     cash_val = _finite_cash_value(record)
@@ -5473,9 +5503,7 @@ def _evaluate_cprs_ch_totals_reconciliation(
                                 "CPRS-CH totals check failed: non-finite CPRS-CH primary cash value"
                             ),
                         }
-                    key = _normalize_series_label_for_matching(
-                        str(record.get("Counterparty", "")).strip()
-                    )
+                    key = _reconciliation_counterparty_key(record.get("Counterparty"))
                     if key:
                         primary_cash_by_key[key] = primary_cash_by_key.get(key, 0.0) + cash_val
                 repo_cash_by_key: dict[str, float] = {}
@@ -5483,8 +5511,8 @@ def _evaluate_cprs_ch_totals_reconciliation(
                     raw_cp = str(record.get("Counterparty", "")).strip()
                     if not (_counterparty_match_keys(raw_cp) & fcm_match_keys):
                         continue
-                    key = _normalize_series_label_for_matching(raw_cp)
-                    if overlay_counterparties is not None and key not in overlay_counterparties:
+                    key = _reconciliation_counterparty_key(raw_cp)
+                    if not key or key not in eligible_overlay_keys:
                         continue
                     cash_val = _finite_cash_value(record)
                     if cash_val is None:
@@ -5494,8 +5522,7 @@ def _evaluate_cprs_ch_totals_reconciliation(
                                 "CPRS-CH totals check failed: non-finite CPRS-CH repo cash value"
                             ),
                         }
-                    if key:
-                        repo_cash_by_key[key] = repo_cash_by_key.get(key, 0.0) + cash_val
+                    repo_cash_by_key[key] = repo_cash_by_key.get(key, 0.0) + cash_val
                 repo_cash_adjustment = sum(
                     cash_val - primary_cash_by_key.get(key, 0.0)
                     for key, cash_val in repo_cash_by_key.items()
@@ -5511,6 +5538,45 @@ def _evaluate_cprs_ch_totals_reconciliation(
                         ),
                     }
                 expected_total = adjusted_expected_total
+                reporting_basis = _RECONCILIATION_BASIS_POST_REPO_CASH
+            elif repo_records:
+                # Without a consolidated "totals" segment, primary_records already
+                # includes CPRS-CH repo rows. Existing repo rows updated in place by
+                # _inject_repo_cash_into_cprs_ch update Cash while preserving their
+                # original Notional, so reconcile their Notional to the overlaid Cash.
+                repo_notional_delta = 0.0
+                overlaid_repo_cash_total = 0.0
+                for record in primary_records:
+                    if str(record.get("Segment", "")).strip().lower() != "repo":
+                        continue
+                    key = _reconciliation_counterparty_key(record.get("Counterparty"))
+                    if not key or key not in eligible_overlay_keys:
+                        continue
+                    cash_val = _finite_cash_value(record)
+                    if cash_val is None:
+                        return {
+                            "status": "failed",
+                            "message": (
+                                "CPRS-CH totals check failed: non-finite CPRS-CH repo cash value"
+                            ),
+                        }
+                    notional_val = float(record.get("Notional", 0.0) or 0.0)
+                    repo_notional_delta += cash_val - notional_val
+                    overlaid_repo_cash_total += cash_val
+                adjusted_expected_total = expected_total + repo_notional_delta
+                if (
+                    not math.isfinite(repo_notional_delta)
+                    or not math.isfinite(overlaid_repo_cash_total)
+                    or not math.isfinite(adjusted_expected_total)
+                ):
+                    return {
+                        "status": "failed",
+                        "message": (
+                            "CPRS-CH totals check failed: non-finite CPRS-CH repo cash total"
+                        ),
+                    }
+                expected_total = adjusted_expected_total
+                repo_cash_adjustment = overlaid_repo_cash_total
                 reporting_basis = _RECONCILIATION_BASIS_POST_REPO_CASH
             elif repo_cash_applied:
                 reporting_basis = _RECONCILIATION_BASIS_POST_REPO_CASH
