@@ -1365,7 +1365,7 @@ def _inject_repo_cash_into_cprs_ch(
     for raw_counterparty, raw_amount in repo_cash_by_counterparty.items():
         counterparty = str(raw_counterparty).strip()
         if counterparty:
-            key = _normalize_series_label_for_matching(counterparty)
+            key = _reconciliation_counterparty_key(counterparty)
             if key:
                 authoritative_cash[key] = (counterparty, float(raw_amount))
 
@@ -1376,7 +1376,7 @@ def _inject_repo_cash_into_cprs_ch(
     applied_keys: set[str] = set()
     for record in _records(cprs_ch):
         if str(record.get("Segment", "")).strip().lower() == "repo":
-            key = _normalize_series_label_for_matching(str(record.get("Counterparty", "")).strip())
+            key = _reconciliation_counterparty_key(record.get("Counterparty"))
             if key in authoritative_cash:
                 if key in applied_keys:
                     continue
@@ -5245,7 +5245,7 @@ def _evaluate_class_breakdown_sanity(
     included_class_columns = (
         _CLASS_BREAKDOWN_SANITY_COLUMNS if include_cash_in_basis else _CLASS_BREAKDOWN_COLUMNS
     )
-    source_records = _records(source_totals) if source_totals is not None else totals_records
+    source_records = _records(source_totals) if source_totals is not None else None
 
     checked_rows = 0
     inconsistent_total_rows: list[dict[str, Any]] = []
@@ -5264,8 +5264,11 @@ def _evaluate_class_breakdown_sanity(
             column: _to_float(record.get(column, 0.0)) for column in _CLASS_BREAKDOWN_COLUMNS
         }
         class_total = sum(class_values.values())
+        cash_value = (
+            _row_numeric_value(record, aliases=("Cash", "cash")) if include_cash_in_basis else 0.0
+        )
         if include_cash_in_basis:
-            class_total += _row_numeric_value(record, aliases=("Cash", "cash"))
+            class_total += cash_value
         absolute_difference = abs(class_total - notional)
         if absolute_difference > _CLASS_BREAKDOWN_TOTAL_TOLERANCE:
             inconsistent_total_rows.append(
@@ -5280,11 +5283,18 @@ def _evaluate_class_breakdown_sanity(
 
         max_component_magnitude = max((abs(value) for value in class_values.values()), default=0.0)
         # The overlay preserves source row order and appends rows with zero source exposure.
-        source_notional = (
-            _row_numeric_value(source_records[row_index - 1], aliases=("Notional", "notional"))
-            if row_index <= len(source_records)
-            else 0.0
-        )
+        # When source_totals is omitted in a direct call on post-overlay rows, remove Cash to
+        # recover the source-basis Notional for the non-cash component bound check.
+        if source_records is not None:
+            source_notional = (
+                _row_numeric_value(source_records[row_index - 1], aliases=("Notional", "notional"))
+                if row_index <= len(source_records)
+                else 0.0
+            )
+        elif include_cash_in_basis:
+            source_notional = notional - cash_value
+        else:
+            source_notional = notional
         if max_component_magnitude > abs(source_notional) + _CLASS_BREAKDOWN_TOTAL_TOLERANCE:
             out_of_bounds_rows.append(
                 {
@@ -5440,10 +5450,10 @@ def _evaluate_cprs_ch_totals_reconciliation(
             for record in totals_records
             for key in _counterparty_match_keys(record.get("counterparty"))
         }
+        source_fcm_match_keys = fcm_match_keys
         if totals_records:
             # The overlay may append an FCM Cash-only row for a direct clearing house.
             # Only pre-overlay FCM counterparties contribute CH primary notionals.
-            source_fcm_match_keys = fcm_match_keys
             if source_totals is not None:
                 source_fcm_match_keys = {
                     key
@@ -5537,15 +5547,20 @@ def _evaluate_cprs_ch_totals_reconciliation(
                 reporting_basis = _RECONCILIATION_BASIS_POST_REPO_CASH
             elif repo_records:
                 # Without a consolidated "totals" segment, primary_records already
-                # includes CPRS-CH repo rows. Existing repo rows updated in place by
-                # _inject_repo_cash_into_cprs_ch update Cash while preserving their
-                # original Notional, so reconcile their Notional to the overlaid Cash.
+                # includes CPRS-CH repo rows for pre-overlay FCM counterparties,
+                # while overlay-appended counterparties only appear in repo_records
+                # (excluded from primary_records by source_fcm_match_keys so direct
+                # non-repo CH positions are not pulled into FCM scope). Reconcile
+                # in-place repo rows to their overlaid Cash and add Cash for
+                # overlay-appended repo rows.
                 repo_notional_delta = 0.0
                 overlaid_repo_cash_total = 0.0
-                for record in primary_records:
-                    if str(record.get("Segment", "")).strip().lower() != "repo":
+                for record in repo_records:
+                    raw_cp = str(record.get("Counterparty", "")).strip()
+                    cp_match_keys = _counterparty_match_keys(raw_cp)
+                    if not (cp_match_keys & fcm_match_keys):
                         continue
-                    key = _reconciliation_counterparty_key(record.get("Counterparty"))
+                    key = _reconciliation_counterparty_key(raw_cp)
                     if not key or key not in eligible_overlay_keys:
                         continue
                     cash_val = _finite_cash_value(record)
@@ -5556,8 +5571,11 @@ def _evaluate_cprs_ch_totals_reconciliation(
                                 "CPRS-CH totals check failed: non-finite CPRS-CH repo cash value"
                             ),
                         }
-                    notional_val = float(record.get("Notional", 0.0) or 0.0)
-                    repo_notional_delta += cash_val - notional_val
+                    if cp_match_keys & source_fcm_match_keys:
+                        notional_val = float(record.get("Notional", 0.0) or 0.0)
+                        repo_notional_delta += cash_val - notional_val
+                    else:
+                        repo_notional_delta += cash_val
                     overlaid_repo_cash_total += cash_val
                 adjusted_expected_total = expected_total + repo_notional_delta
                 if (
