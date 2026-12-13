@@ -7808,6 +7808,7 @@ def test_reconciliation_basis_guards_zero_cash_case_insensitive_keys_and_non_tot
     assert non_totals_check["computed_total_notional"] == pytest.approx(560.0)
     assert non_totals_check["repo_cash_overlay_notional"] == pytest.approx(500.0)
 
+
 @pytest.mark.parametrize("source_cash", [0.0, 10.0])
 def test_reconciliation_source_cash_does_not_imply_a_repo_cash_overlay(source_cash: float) -> None:
     sections = {
@@ -7831,3 +7832,57 @@ def test_reconciliation_source_cash_does_not_imply_a_repo_cash_overlay(source_ca
     assert "Cash" not in classes["included_class_columns"]
     assert totals["mosers_cprs_ch_total_notional"] == totals["computed_total_notional"] == 100.0
     assert "repo_cash_overlay_notional" not in totals
+
+
+@pytest.mark.parametrize("case", ["signed_exposure", "ch_only_position"])
+def test_strict_repo_cash_reconciliation_retains_source_scope(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, case: str
+) -> None:
+    import pandas as pd
+
+    config_path, parsed = _build_strict_repo_cash_pipeline_inputs(
+        tmp_path,
+        fail_policy="strict",
+        daily_holdings_pdf=Path("tests/fixtures/daily_holdings_sample_1.pdf").resolve(),
+    )
+    all_programs = parsed["all_programs"]
+    cprs = all_programs["cprs_ch"]
+    if case == "signed_exposure":
+        fcm = all_programs["totals"]
+        fields = ["TIPS", "Treasury", "Equity", "Notional"]
+        fcm.loc[fcm["counterparty"] == "CIBC", fields] = [
+            -10_000.0,
+            -20_000.0,
+            -30_000.0,
+            -60_000.0,
+        ]
+        cprs.loc[cprs["Counterparty"] == "CIBC", fields] = [
+            -10_000.0,
+            -20_000.0,
+            -30_000.0,
+            -60_000.0,
+        ]
+        expected = 1_740_000.0
+    else:
+        direct = cprs[cprs["Counterparty"] == "CIBC"].copy()
+        direct.loc[:, ["Counterparty", "Notional"]] = ["ASL", 500_000.0]
+        all_programs["cprs_ch"] = pd.concat([cprs, direct], ignore_index=True)
+        expected = 1_860_000.0
+
+    monkeypatch.setattr(run_module, "_parse_inputs", lambda _: parsed)
+    monkeypatch.setattr(run_module, "_update_historical_outputs", lambda **_: [])
+    monkeypatch.setattr(
+        run_module,
+        "_write_outputs",
+        lambda **_: (
+            [],
+            run_module.PptProcessingResult(status=run_module.PptProcessingStatus.SKIPPED),
+        ),
+    )
+    run_dir = run_pipeline(config_path, output_dir=tmp_path / "run")
+    manifest = json.loads((run_dir / "manifest.json").read_text(encoding="utf-8"))
+    checks = manifest["reconciliation_results"]["by_variant"]["all_programs"]
+    assert checks["class_breakdown_sanity_check"]["status"] == "passed"
+    totals = checks["cprs_ch_totals_check"]
+    assert totals["reporting_basis"] == "post_repo_cash_overlay"
+    assert totals["mosers_cprs_ch_total_notional"] == totals["computed_total_notional"] == expected
