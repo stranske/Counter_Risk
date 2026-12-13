@@ -1,0 +1,18 @@
+{
+  "as_of_date": "2026-01-31",
+  "data_quality": {
+    "overall_status": "info"
+  },
+  "ppt_outputs": {
+    "distribution": {
+      "path": "Monthly Counterparty Exposure Report - 2026-01-31.pptx",
+      "role": "distribution",
+      "status": "success"
+    },
+    "master": {
+      "path": "Monthly Counterparty Exposure Report (Master) - 2026-01-31.pptx",
+      "role": "maintainer_master",
+      "status": "success"
+    }
+  }
+}

@@ -102,7 +102,9 @@ from counter_risk.pipeline.reconciliation import (
 from counter_risk.pipeline.run_folder_outputs import (
     RunFolderReadmePptOutputs,
     RunFolderWarningBanner,
+    _limit_warning_banner_for_run_dir,
     build_run_folder_readme_content,
+    rebuild_run_folder_readme_for_authoritative_verdict,
 )
 from counter_risk.pipeline.time_utils import utc_now_isoformat
 from counter_risk.pipeline.warnings import WarningRecord
@@ -802,6 +804,7 @@ def run_pipeline(
             class_breakdown_sources=class_breakdown_sources,
         )
         manifest_path = manifest_builder.write(run_dir=run_dir, manifest=manifest)
+        rebuild_run_folder_readme_for_authoritative_verdict(run_dir)
     except Exception as exc:
         LOGGER.exception("pipeline_failed stage=manifest_write run_dir=%s", run_dir)
         raise RuntimeError("Pipeline failed during manifest generation stage") from exc
@@ -2771,31 +2774,7 @@ def _raise_for_fail_limit_breaches(
 
 
 def _build_limit_warning_banner_for_run_dir(run_dir: Path) -> RunFolderWarningBanner | None:
-    csv_path = run_dir / "limit_breaches.csv"
-    if not csv_path.exists():
-        return None
-
-    max_severity: Literal["warning", "fail"] = "warning"
-    row_count = 0
-    with csv_path.open("r", encoding="utf-8", newline="") as stream:
-        for row in csv.DictReader(stream):
-            row_count += 1
-            if str(row.get("severity", "")).casefold() == "fail":
-                max_severity = "fail"
-    if row_count <= 0:
-        return None
-
-    plurality = "breach" if row_count == 1 else "breaches"
-    title = f"Limit {plurality.capitalize()} Detected ({row_count})"
-    message = (
-        f"Warning banner: {row_count} configured limit {plurality} were detected "
-        f"(highest severity: {max_severity})."
-    )
-    return RunFolderWarningBanner(
-        title=title,
-        message=message,
-        report_path=Path("limit_breaches.csv"),
-    )
+    return _limit_warning_banner_for_run_dir(run_dir)
 
 
 def _write_all_programs_dropin_output(

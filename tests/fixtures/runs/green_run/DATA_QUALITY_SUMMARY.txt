@@ -1,0 +1,8 @@
+Counterparty Risk Data Quality Summary
+
+As-of date: 2026-01-31
+Run date: 2026-02-01
+Overall status: INFO (GREEN) - Safe to send.
+
+Findings by category:
+- none
