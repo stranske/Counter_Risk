@@ -5228,10 +5228,7 @@ def _evaluate_class_breakdown_sanity(
             "message": f"Class breakdown sanity check skipped for variant {variant!r}: no totals rows",
         }
 
-    include_cash_in_basis = repo_cash_applied or (
-        variant == "all_programs"
-        and any(_record_has_nonzero_cash_value(record) for record in totals_records)
-    )
+    include_cash_in_basis = variant == "all_programs" and repo_cash_applied
     reporting_basis = (
         _RECONCILIATION_BASIS_POST_REPO_CASH
         if include_cash_in_basis
@@ -5407,9 +5404,6 @@ def _evaluate_cprs_ch_totals_reconciliation(
     repo_cash_applied = variant == "all_programs" and bool(
         (repo_cash_summary or {}).get("applied_to_totals")
     )
-    totals_has_nonzero_cash = variant == "all_programs" and any(
-        _record_has_nonzero_cash_value(record) for record in totals_records
-    )
     repo_cash_adjustment = 0.0
     reporting_basis = _RECONCILIATION_BASIS_SOURCE
 
@@ -5452,7 +5446,7 @@ def _evaluate_cprs_ch_totals_reconciliation(
             for record in cprs_ch_records
             if str(record.get("Segment", "")).strip().lower() == "repo"
         ]
-        if totals_records and (repo_cash_applied or totals_has_nonzero_cash):
+        if totals_records and repo_cash_applied:
             raw_overlay_counterparties = parsed_sections.get("repo_cash_overlay_counterparties")
             if raw_overlay_counterparties is not None:
                 eligible_overlay_keys = {
