@@ -5417,6 +5417,23 @@ def _finite_notional_total(records: list[dict[str, Any]]) -> float | None:
     return total
 
 
+def _parse_repo_cash_summary_total(
+    repo_cash_summary: Mapping[str, Any] | None,
+) -> tuple[bool, float | None]:
+    if repo_cash_summary is None or "total_cash" not in repo_cash_summary:
+        return False, 0.0
+    raw_total_cash = repo_cash_summary.get("total_cash")
+    if raw_total_cash is None or isinstance(raw_total_cash, bool):
+        return True, None
+    try:
+        total_cash = float(raw_total_cash)
+    except (TypeError, ValueError, OverflowError):
+        return True, None
+    if not math.isfinite(total_cash):
+        return True, None
+    return True, total_cash
+
+
 def _evaluate_cprs_ch_totals_reconciliation(
     *,
     parsed_sections: Mapping[str, Any],
@@ -5573,7 +5590,12 @@ def _evaluate_cprs_ch_totals_reconciliation(
                         }
                     if cp_match_keys & source_fcm_match_keys:
                         notional_val = float(record.get("Notional", 0.0) or 0.0)
-                        repo_notional_delta += cash_val - notional_val
+                        non_cash_total = sum(
+                            _to_float(record.get(column, 0.0))
+                            for column in _CLASS_BREAKDOWN_COLUMNS
+                        )
+                        pre_overlay_cash_in_notional = notional_val - non_cash_total
+                        repo_notional_delta += cash_val - pre_overlay_cash_in_notional
                     else:
                         repo_notional_delta += cash_val
                     overlaid_repo_cash_total += cash_val
@@ -5593,6 +5615,41 @@ def _evaluate_cprs_ch_totals_reconciliation(
                 repo_cash_adjustment = overlaid_repo_cash_total
                 reporting_basis = _RECONCILIATION_BASIS_POST_REPO_CASH
             elif repo_cash_applied:
+                has_summary_total, summary_total_cash = _parse_repo_cash_summary_total(
+                    repo_cash_summary
+                )
+                if has_summary_total and summary_total_cash is None:
+                    return {
+                        "status": "failed",
+                        "message": "CPRS-CH totals check failed: non-finite Repo Cash summary total",
+                    }
+                if has_summary_total and summary_total_cash is not None:
+                    primary_overlay_cash = 0.0
+                    for record in primary_records:
+                        key = _reconciliation_counterparty_key(record.get("Counterparty"))
+                        if not key or key not in eligible_overlay_keys:
+                            continue
+                        cash_val = _finite_cash_value(record)
+                        if cash_val is None:
+                            return {
+                                "status": "failed",
+                                "message": (
+                                    "CPRS-CH totals check failed: non-finite CPRS-CH primary cash value"
+                                ),
+                            }
+                        primary_overlay_cash += cash_val
+                    repo_cash_adjustment = summary_total_cash - primary_overlay_cash
+                    adjusted_expected_total = expected_total + repo_cash_adjustment
+                    if not math.isfinite(repo_cash_adjustment) or not math.isfinite(
+                        adjusted_expected_total
+                    ):
+                        return {
+                            "status": "failed",
+                            "message": (
+                                "CPRS-CH totals check failed: non-finite Repo Cash summary total"
+                            ),
+                        }
+                    expected_total = adjusted_expected_total
                 reporting_basis = _RECONCILIATION_BASIS_POST_REPO_CASH
     else:
         if mosers_workbook_path is None:
@@ -5629,19 +5686,15 @@ def _evaluate_cprs_ch_totals_reconciliation(
                 "message": "CPRS-CH totals check failed: non-finite CPRS-CH MOSERS program notional",
             }
         if repo_cash_applied and repo_cash_summary is not None:
-            raw_total_cash = repo_cash_summary.get("total_cash", 0.0)
-            if isinstance(raw_total_cash, bool):
+            has_summary_total, summary_total_cash = _parse_repo_cash_summary_total(
+                repo_cash_summary
+            )
+            if has_summary_total and summary_total_cash is None:
                 return {
                     "status": "failed",
                     "message": "CPRS-CH totals check failed: non-finite Repo Cash summary total",
                 }
-            try:
-                repo_cash_adjustment = float(raw_total_cash)
-            except (TypeError, ValueError, OverflowError):
-                return {
-                    "status": "failed",
-                    "message": "CPRS-CH totals check failed: non-finite Repo Cash summary total",
-                }
+            repo_cash_adjustment = summary_total_cash if summary_total_cash is not None else 0.0
             adjusted_expected_total = expected_total + repo_cash_adjustment
             if not math.isfinite(repo_cash_adjustment) or not math.isfinite(
                 adjusted_expected_total
