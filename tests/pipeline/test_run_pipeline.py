@@ -7886,3 +7886,128 @@ def test_strict_repo_cash_reconciliation_retains_source_scope(
     totals = checks["cprs_ch_totals_check"]
     assert totals["reporting_basis"] == "post_repo_cash_overlay"
     assert totals["mosers_cprs_ch_total_notional"] == totals["computed_total_notional"] == expected
+
+
+def test_reconciliation_post_repo_cash_edge_cases_non_totals_source_scope_direct_sanity_and_case_folding() -> (
+    None
+):
+    """Non-totals CH with source_totals, direct post-overlay sanity, and case-folded repo inject."""
+    from counter_risk.compute.rollups import apply_repo_cash_to_totals
+
+    # 1) Non-totals CPRS-CH (swaps + repo + direct-CH futures for appended counterparty) with
+    #    source_totals passed (the run_pipeline path): overlay-appended ASL repo is included while
+    #    direct-CH ASL futures stays excluded from FCM scope.
+    source_totals = [
+        {
+            "counterparty": "CIBC",
+            "TIPS": 10.0,
+            "Treasury": 20.0,
+            "Equity": 30.0,
+            "Commodity": 0.0,
+            "Currency": 0.0,
+            "Notional": 60.0,
+            "NotionalChange": 0.0,
+        }
+    ]
+    overlay = {"CIBC": 200.0, "ASL": 300.0}
+    adj_totals = apply_repo_cash_to_totals(source_totals, overlay)
+    adj_ch = run_module._inject_repo_cash_into_cprs_ch(
+        [
+            {"Segment": "swaps", "Counterparty": "CIBC", "Cash": 0.0, "Notional": 60.0},
+            {"Segment": "repo", "Counterparty": "CIBC", "Cash": 10.0, "Notional": 10.0},
+            {"Segment": "futures", "Counterparty": "ASL", "Cash": 0.0, "Notional": 500.0},
+        ],
+        overlay,
+    )
+    non_totals_check = run_module._evaluate_cprs_ch_totals_reconciliation(
+        parsed_sections={
+            "totals": adj_totals,
+            "cprs_ch": adj_ch,
+            "repo_cash_overlay_counterparties": {"cibc", "asl"},
+        },
+        variant="all_programs",
+        mosers_workbook_path=None,
+        repo_cash_summary={"applied_to_totals": True, "total_cash": 500.0},
+        source_totals=source_totals,
+    )
+    assert non_totals_check["status"] == "passed"
+    assert non_totals_check["reporting_basis"] == "post_repo_cash_overlay"
+    assert non_totals_check["mosers_cprs_ch_total_notional"] == pytest.approx(560.0)
+    assert non_totals_check["computed_total_notional"] == pytest.approx(560.0)
+    assert non_totals_check["repo_cash_overlay_notional"] == pytest.approx(500.0)
+
+    # 2) Direct _evaluate_class_breakdown_sanity without source_totals still recovers source
+    #    notional for non-cash component bounds: signed exposures pass, true out-of-bounds fails.
+    signed_sanity = run_module._evaluate_class_breakdown_sanity(
+        parsed_sections={
+            "totals": [
+                {
+                    "counterparty": "CIBC",
+                    "Cash": 50_000.0,
+                    "TIPS": -10_000.0,
+                    "Treasury": -20_000.0,
+                    "Equity": -30_000.0,
+                    "Commodity": 0.0,
+                    "Currency": 0.0,
+                    "Notional": -10_000.0,
+                }
+            ]
+        },
+        variant="all_programs",
+        repo_cash_applied=True,
+    )
+    assert signed_sanity["status"] == "passed"
+    assert signed_sanity["out_of_bounds_row_count"] == 0
+
+    out_of_bounds_sanity = run_module._evaluate_class_breakdown_sanity(
+        parsed_sections={
+            "totals": [
+                {
+                    "counterparty": "CIBC",
+                    "Cash": 1_250_000.0,
+                    "TIPS": 10_000.0,
+                    "Treasury": 0.0,
+                    "Equity": 50_000.0,
+                    "Commodity": 0.0,
+                    "Currency": 0.0,
+                    "Notional": 1_285_000.0,
+                }
+            ]
+        },
+        variant="all_programs",
+        repo_cash_applied=True,
+    )
+    assert out_of_bounds_sanity["status"] == "failed"
+    assert out_of_bounds_sanity["inconsistent_row_count"] == 1
+    assert out_of_bounds_sanity["out_of_bounds_row_count"] == 1
+    assert out_of_bounds_sanity["sample_issues"]["out_of_bounds"][0]["notional"] == pytest.approx(
+        35_000.0
+    )
+
+    # 3) _inject_repo_cash_into_cprs_ch collapses case-variant unmapped Repo counterparties so
+    #    reconciliation does not double-count pre-existing Repo Cash.
+    buckler_ch = run_module._inject_repo_cash_into_cprs_ch(
+        [
+            {"Segment": "totals", "Counterparty": "Buckler", "Cash": 0.0, "Notional": 40.0},
+            {"Segment": "repo", "Counterparty": "Buckler", "Cash": 10.0, "Notional": 10.0},
+        ],
+        {"BUCKLER": 175_500.0},
+    )
+    assert [row for row in buckler_ch if row["Segment"] == "repo"] == [
+        {"Segment": "repo", "Counterparty": "Buckler", "Cash": 175_500.0, "Notional": 10.0}
+    ]
+    buckler_check = run_module._evaluate_cprs_ch_totals_reconciliation(
+        parsed_sections={
+            "totals": [{"counterparty": "Buckler", "Cash": 175_500.0, "Notional": 175_540.0}],
+            "cprs_ch": buckler_ch,
+            "repo_cash_overlay_counterparties": {"buckler"},
+        },
+        variant="all_programs",
+        mosers_workbook_path=None,
+        repo_cash_summary={"applied_to_totals": True, "total_cash": 175_500.0},
+        source_totals=[{"counterparty": "Buckler", "Notional": 40.0}],
+    )
+    assert buckler_check["status"] == "passed"
+    assert buckler_check["mosers_cprs_ch_total_notional"] == pytest.approx(175_540.0)
+    assert buckler_check["computed_total_notional"] == pytest.approx(175_540.0)
+    assert buckler_check["repo_cash_overlay_notional"] == pytest.approx(175_500.0)
