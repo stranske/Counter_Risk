@@ -7189,7 +7189,7 @@ def _build_strict_repo_cash_pipeline_inputs(
         sheets={
             "Total": ("Citibank", "CIBC"),
             "Total x-clearing": ("Citibank", "CIBC"),
-            "Cash": ("CIBC", "ASL", "South Street"),
+            "Cash": ("CIBC", "ASL", "South Street", "Citibank"),
             "Class": ("TIPS", "Treasury", "Equity", "Commodity", "Currency"),
             "TIPS": ("CIBC",),
             "Nominal": ("CIBC",),
@@ -7200,7 +7200,12 @@ def _build_strict_repo_cash_pipeline_inputs(
         prior_values={
             "Total": {"Citibank": 100_000.0, "CIBC": 60_000.0},
             "Total x-clearing": {"Citibank": 100_000.0, "CIBC": 60_000.0},
-            "Cash": {"CIBC": 1_000_000.0, "ASL": 250_000.0, "South Street": 100_000.0},
+            "Cash": {
+                "CIBC": 1_000_000.0,
+                "ASL": 250_000.0,
+                "South Street": 100_000.0,
+                "Citibank": 35_000.0,
+            },
             "Class": {
                 "TIPS": 0.1,
                 "Treasury": 0.2,
@@ -7292,6 +7297,18 @@ def _build_strict_repo_cash_pipeline_inputs(
                 "Currency": 0.0,
                 "Notional": 60_000.0,
                 "NotionalChangeFromPriorMonth": 2_000.0,
+            },
+            {
+                "Segment": "repo",
+                "Counterparty": "Citigroup",
+                "Cash": 35_000.0,
+                "TIPS": 0.0,
+                "Treasury": 0.0,
+                "Equity": 0.0,
+                "Commodity": 0.0,
+                "Currency": 0.0,
+                "Notional": 35_000.0,
+                "NotionalChangeFromPriorMonth": 0.0,
             },
         ]
     )
@@ -7414,7 +7431,11 @@ def test_weekly_review_reconcile_all_programs_totals_on_a_consistent_basis_after
     pre_overlay_total = sum(pre_overlay_rows.values())
     assert pre_overlay_rows == {"Citibank": 100_000.0, "CIBC": 60_000.0}
     assert pre_overlay_total == pytest.approx(160_000.0)
-    pre_overlay_ch = run_module._records(balanced_parsed["all_programs"]["cprs_ch"])
+    pre_overlay_ch = [
+        row
+        for row in run_module._records(balanced_parsed["all_programs"]["cprs_ch"])
+        if row["Segment"] == "totals"
+    ]
     assert {row["Counterparty"]: row["Notional"] for row in pre_overlay_ch} == {
         "Citigroup": 100_000.0,
         "CIBC": 60_000.0,
@@ -7462,7 +7483,7 @@ def test_weekly_review_reconcile_all_programs_totals_on_a_consistent_basis_after
     assert [row for row in adjusted_ch if row["Segment"] == "totals"] == pre_overlay_ch
     assert {
         row["Counterparty"]: row["Cash"] for row in adjusted_ch if row["Segment"] == "repo"
-    } == fixture_repo_cash
+    } == {"Citigroup": 35_000.0, **fixture_repo_cash}
 
     manifest = json.loads((run_dir / "manifest.json").read_text(encoding="utf-8"))
     reconciliation = manifest["reconciliation_results"]
