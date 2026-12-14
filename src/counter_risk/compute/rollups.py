@@ -267,7 +267,7 @@ def apply_repo_cash_to_totals(
         counterparty_raw = _counterparty_label_from_totals_row(row)
         if counterparty_raw is None:
             continue
-        normalized_index[normalize_counterparty(counterparty_raw)] = index
+        normalized_index[normalize_counterparty(counterparty_raw).casefold()] = index
 
     for raw_counterparty, raw_amount in repo_cash_by_counterparty.items():
         counterparty = str(raw_counterparty).strip()
@@ -283,7 +283,7 @@ def apply_repo_cash_to_totals(
         if not math.isfinite(amount):
             raise ValueError(f"repo_cash_by_counterparty value for {counterparty!r} must be finite")
 
-        normalized = normalize_counterparty(counterparty)
+        normalized = normalize_counterparty(counterparty).casefold()
         matched_index = normalized_index.get(normalized)
         if matched_index is None:
             records.append(

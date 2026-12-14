@@ -8011,3 +8011,181 @@ def test_reconciliation_post_repo_cash_edge_cases_non_totals_source_scope_direct
     assert buckler_check["mosers_cprs_ch_total_notional"] == pytest.approx(175_540.0)
     assert buckler_check["computed_total_notional"] == pytest.approx(175_540.0)
     assert buckler_check["repo_cash_overlay_notional"] == pytest.approx(175_500.0)
+
+
+def test_reconciliation_post_repo_cash_non_totals_non_cash_repo_summary_fallback_and_case_folded_totals() -> (
+    None
+):
+    """Verify non-cash repo rows, no-repo-row summary fallback, and case-folded totals overlay."""
+    from counter_risk.compute.rollups import apply_repo_cash_to_totals
+
+    # 1) Non-totals CPRS-CH where an existing repo row carries non-cash TIPS/Treasury exposure
+    #    (matching real MOSERS CPRS-CH exports): overlay Cash must preserve non-cash notional.
+    ms_source_totals = [
+        {
+            "counterparty": "Morgan Stanley",
+            "TIPS": 17_050.0,
+            "Treasury": 17_060.0,
+            "Equity": 0.0,
+            "Commodity": 0.0,
+            "Currency": 0.0,
+            "Notional": 34_110.0,
+            "NotionalChange": 0.0,
+        }
+    ]
+    ms_overlay = {"Morgan Stanley": 100_000.0}
+    ms_adj_totals = apply_repo_cash_to_totals(ms_source_totals, ms_overlay)
+    ms_adj_ch = run_module._inject_repo_cash_into_cprs_ch(
+        [
+            {
+                "Segment": "repo",
+                "Counterparty": "Morgan Stanley",
+                "Cash": 0.0,
+                "TIPS": 17_050.0,
+                "Treasury": 17_060.0,
+                "Equity": 0.0,
+                "Commodity": 0.0,
+                "Currency": 0.0,
+                "Notional": 34_110.0,
+            }
+        ],
+        ms_overlay,
+    )
+    ms_check = run_module._evaluate_cprs_ch_totals_reconciliation(
+        parsed_sections={
+            "totals": ms_adj_totals,
+            "cprs_ch": ms_adj_ch,
+            "repo_cash_overlay_counterparties": {"morgan stanley"},
+        },
+        variant="all_programs",
+        mosers_workbook_path=None,
+        repo_cash_summary={"applied_to_totals": True, "total_cash": 100_000.0},
+        source_totals=ms_source_totals,
+    )
+    assert ms_check["status"] == "passed"
+    assert ms_check["reporting_basis"] == "post_repo_cash_overlay"
+    assert ms_check["mosers_cprs_ch_total_notional"] == pytest.approx(134_110.0)
+    assert ms_check["computed_total_notional"] == pytest.approx(134_110.0)
+    assert ms_check["repo_cash_overlay_notional"] == pytest.approx(100_000.0)
+
+    # 2) Non-empty CPRS-CH without repo rows still aligns on post-overlay basis via summary total,
+    #    net of any pre-rolled primary Cash, and rejects non-finite summary totals.
+    no_repo_check = run_module._evaluate_cprs_ch_totals_reconciliation(
+        parsed_sections={
+            "totals": [
+                {"counterparty": "Citibank", "Cash": 0.0, "Notional": 100_000.0},
+                {"counterparty": "CIBC", "Cash": 1_250_000.0, "Notional": 1_310_000.0},
+            ],
+            "cprs_ch": [
+                {
+                    "Segment": "totals",
+                    "Counterparty": "Citigroup",
+                    "Cash": 0.0,
+                    "Notional": 100_000.0,
+                },
+                {
+                    "Segment": "totals",
+                    "Counterparty": "CIBC",
+                    "Cash": 20_000.0,
+                    "Notional": 80_000.0,
+                },
+            ],
+            "repo_cash_overlay_counterparties": {"cibc"},
+        },
+        variant="all_programs",
+        mosers_workbook_path=None,
+        repo_cash_summary={"applied_to_totals": True, "total_cash": 1_250_000.0},
+    )
+    assert no_repo_check["status"] == "passed"
+    assert no_repo_check["reporting_basis"] == "post_repo_cash_overlay"
+    assert no_repo_check["mosers_cprs_ch_total_notional"] == pytest.approx(1_410_000.0)
+    assert no_repo_check["computed_total_notional"] == pytest.approx(1_410_000.0)
+    assert no_repo_check["repo_cash_overlay_notional"] == pytest.approx(1_230_000.0)
+
+    bad_summary_check = run_module._evaluate_cprs_ch_totals_reconciliation(
+        parsed_sections={
+            "totals": [{"counterparty": "CIBC", "Cash": 100.0, "Notional": 160.0}],
+            "cprs_ch": [
+                {"Segment": "totals", "Counterparty": "CIBC", "Cash": 0.0, "Notional": 60.0}
+            ],
+        },
+        variant="all_programs",
+        mosers_workbook_path=None,
+        repo_cash_summary={"applied_to_totals": True, "total_cash": float("nan")},
+    )
+    assert bad_summary_check["status"] == "failed"
+    assert "non-finite Repo Cash summary total" in bad_summary_check["message"]
+
+    # 3) End-to-end unmapped case-variant counterparty updates one totals row and reconciles.
+    buckler_source = [
+        {
+            "counterparty": "Buckler",
+            "TIPS": 10.0,
+            "Treasury": 30.0,
+            "Equity": 0.0,
+            "Commodity": 0.0,
+            "Currency": 0.0,
+            "Notional": 40.0,
+            "NotionalChange": 0.0,
+        }
+    ]
+    buckler_totals = apply_repo_cash_to_totals(buckler_source, {"BUCKLER": 175_500.0})
+    buckler_rows = run_module._records(buckler_totals)
+    assert len(buckler_rows) == 1
+    assert buckler_rows[0]["counterparty"] == "Buckler"
+    assert float(buckler_rows[0]["Notional"]) == pytest.approx(175_540.0)
+
+    buckler_sanity = run_module._evaluate_class_breakdown_sanity(
+        parsed_sections={"totals": buckler_totals},
+        variant="all_programs",
+        repo_cash_applied=True,
+        source_totals=buckler_source,
+    )
+    assert buckler_sanity["status"] == "passed"
+    assert buckler_sanity["reporting_basis"] == "post_repo_cash_overlay"
+    assert buckler_sanity["checked_row_count"] == 1
+
+    # 4) Case-variant overlay keys accumulate consistently across totals, CPRS-CH Repo, and reconciliation.
+    variant_overlay = {"Buckler": 100.0, "BUCKLER": 200.0}
+    variant_totals = apply_repo_cash_to_totals(buckler_source, variant_overlay)
+    variant_ch = run_module._inject_repo_cash_into_cprs_ch(
+        [
+            {"Segment": "totals", "Counterparty": "Buckler", "Cash": 0.0, "Notional": 40.0},
+            {"Segment": "repo", "Counterparty": "Buckler", "Cash": 10.0, "Notional": 10.0},
+        ],
+        variant_overlay,
+    )
+    assert [row for row in variant_ch if row["Segment"] == "repo"] == [
+        {"Segment": "repo", "Counterparty": "Buckler", "Cash": 300.0, "Notional": 10.0}
+    ]
+    appended_variant_ch = run_module._inject_repo_cash_into_cprs_ch([], variant_overlay)
+    assert len(appended_variant_ch) == 1
+    assert appended_variant_ch[0]["Counterparty"] == "Buckler"
+    assert appended_variant_ch[0]["Cash"] == pytest.approx(300.0)
+    assert appended_variant_ch[0]["Notional"] == pytest.approx(300.0)
+
+    variant_sanity = run_module._evaluate_class_breakdown_sanity(
+        parsed_sections={"totals": variant_totals},
+        variant="all_programs",
+        repo_cash_applied=True,
+        source_totals=buckler_source,
+    )
+    assert variant_sanity["status"] == "passed"
+    assert variant_sanity["reporting_basis"] == "post_repo_cash_overlay"
+
+    variant_check = run_module._evaluate_cprs_ch_totals_reconciliation(
+        parsed_sections={
+            "totals": variant_totals,
+            "cprs_ch": variant_ch,
+            "repo_cash_overlay_counterparties": {"buckler"},
+        },
+        variant="all_programs",
+        mosers_workbook_path=None,
+        repo_cash_summary={"applied_to_totals": True, "total_cash": 300.0},
+        source_totals=buckler_source,
+    )
+    assert variant_check["status"] == "passed"
+    assert variant_check["reporting_basis"] == "post_repo_cash_overlay"
+    assert variant_check["mosers_cprs_ch_total_notional"] == pytest.approx(340.0)
+    assert variant_check["computed_total_notional"] == pytest.approx(340.0)
+    assert variant_check["repo_cash_overlay_notional"] == pytest.approx(300.0)
