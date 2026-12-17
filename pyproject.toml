@@ -47,7 +47,7 @@ app = []
 dev = [
     "pytest==9.2.0",
     "pytest-cov==7.1.0",
-    "pytest-xdist==3.8.0",
+    "pytest-xdist==3.9.0",
     "pandas>=2.3,<4",
     # Shared app behavior baseline harness (tests/baseline). Pulls
     # pytest-regressions, which needs numpy + pandas for the num_regression
@@ -56,7 +56,7 @@ dev = [
     "pytest-regressions==2.11.0",
     "numpy>=2.0,<3",
     "black==26.12.0",
-    "ruff==0.17.6",
+    "ruff==0.17.7",
     "mypy==2.4.1",
     "types-PyYAML==6.0.12.20261122",
     # Required by scripts/sync_test_dependencies.py when --fix is needed in CI
