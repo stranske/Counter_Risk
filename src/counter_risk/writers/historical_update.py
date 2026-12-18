@@ -553,6 +553,7 @@ def _trim_wal_sheet_to_rolling_window(
     header_row: int,
     date_column: int,
     window_months: int = HISTORICAL_ROLLING_WINDOW_MONTHS,
+    inserted_append_row: bool = False,
 ) -> None:
     """Keep only the most recent *window_months* dated rows on the WAL sheet.
 
@@ -574,10 +575,11 @@ def _trim_wal_sheet_to_rolling_window(
     if excess <= 0:
         return
     first_trailing = dated_rows[-1] + 1
-    if first_trailing <= max_row and any(
+    padding_rows = max(0, excess - int(inserted_append_row))
+    if padding_rows > 0 and any(
         _wal_row_has_content(worksheet, r) for r in range(first_trailing, max_row + 1)
     ):
-        worksheet.insert_rows(first_trailing, excess)
+        worksheet.insert_rows(first_trailing, padding_rows)
     for row_index in reversed(dated_rows[:excess]):
         worksheet.delete_rows(row_index)
 
@@ -803,6 +805,11 @@ def append_wal_row(
             preserve_through_column=preserve_through_column,
         )
 
+        append_row = append_target.append_row
+        inserted_append_row = _wal_row_has_content(worksheet, append_row)
+        if inserted_append_row:
+            worksheet.insert_rows(append_row)
+
         if append_target.last_dated_row is not None:
             last_date = _coerce_cell_date(
                 worksheet.cell(
@@ -825,16 +832,12 @@ def append_wal_row(
             _copy_row_cell_presentation(
                 worksheet,
                 source_row=append_target.last_dated_row,
-                target_row=append_target.append_row,
+                target_row=append_row,
                 columns=tuple(range(1, preserve_through_column + 1)),
             )
 
-        worksheet.cell(row=append_target.append_row, column=append_target.date_column).value = (
-            px_date
-        )
-        worksheet.cell(row=append_target.append_row, column=append_target.wal_column).value = (
-            parsed_wal
-        )
+        worksheet.cell(row=append_row, column=append_target.date_column).value = px_date
+        worksheet.cell(row=append_row, column=append_target.wal_column).value = parsed_wal
         _validate_preserved_wal_cells(worksheet, preserve_snapshots)
         # Trim AFTER validating preserved cells: deleting leading rows shifts every
         # row index the snapshot was taken against.
@@ -842,6 +845,7 @@ def append_wal_row(
             worksheet,
             header_row=append_target.header_row,
             date_column=append_target.date_column,
+            inserted_append_row=inserted_append_row,
         )
         workbook.save(path)
     finally:

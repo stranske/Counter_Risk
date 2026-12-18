@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import hashlib
 import sys
+from calendar import monthrange
 from datetime import date
 from pathlib import Path
 from types import ModuleType
@@ -10,6 +12,9 @@ from typing import Any
 
 import pytest
 
+import counter_risk.pipeline.run as run_module
+from counter_risk.calculations.wal import calculate_wal
+from counter_risk.config import OutputGeneratorConfig, WorkflowConfig
 from counter_risk.writers import historical_update
 
 
@@ -680,72 +685,136 @@ def test_append_wal_row_appends_px_date_and_wal_value(tmp_path: Path) -> None:
 def test_append_wal_row_trims_to_36_after_save_and_reopen_and_preserves_original(
     tmp_path: Path,
 ) -> None:
-    import calendar as _cal
-    import hashlib
-
     openpyxl = pytest.importorskip("openpyxl")
-    path = tmp_path / "historical_wal.xlsx"
-    original_copy = tmp_path / "original_wal.xlsx"
+    hist_ex = tmp_path / "hist_ex.xlsx"
+    hist_all = tmp_path / "hist_all.xlsx"
+    hist_llc = tmp_path / "hist_llc.xlsx"
+    expected_date = date(2026, 2, 28)
 
     wb = openpyxl.Workbook()
-    ws = wb.active
-    ws.title = historical_update.SHEET_WAL
-    ws.cell(row=1, column=1).value = "Date"
-    ws.cell(row=1, column=2).value = "WAL"
+    total_sheet = wb.active
+    total_sheet.title = "Total"
+    total_sheet.append(["Date", "Counterparty A"])
+    total_sheet.append([date(2026, 1, 31), 100.0])
+    wb.save(hist_all)
+    wb.save(hist_llc)
+
+    ws = wb.create_sheet(historical_update.SHEET_WAL)
+    ws.append(["Date", "WAL"])
     months: list[date] = []
-    row = 2
     for offset in range(37):
         y, m = 2023 + offset // 12, 1 + offset % 12
-        d = date(y, m, _cal.monthrange(y, m)[1])
+        d = date(y, m, monthrange(y, m)[1])
         months.append(d)
         if offset == 15:
-            ws.cell(row=row, column=1).value = None
-            row += 1
-            ws.cell(row=row, column=1).value = "Source note"
-            ws.cell(row=row, column=2).value = "Imported from prior workbook"
-            row += 1
+            ws.append([None, None])
+            ws.append(["Source note", "Imported from prior workbook"])
         if offset in (20, 22):
-            ws.cell(row=row, column=1).value = d.strftime("%m/%d/%Y")
+            ws.append([d.strftime("%m/%d/%Y"), float(offset)])
         elif offset == 24:
-            ws.cell(row=row, column=1).value = d.strftime("%Y-%m-%d")
+            ws.append([d.strftime("%Y-%m-%d"), float(offset)])
         else:
-            ws.cell(row=row, column=1).value = d
-        ws.cell(row=row, column=2).value = float(offset)
-        row += 1
-    # footer sits after a blank gap so its row index must survive trimming
-    footer_row = row + 1
-    ws.cell(row=footer_row, column=1).value = "End of history"
-    ws.cell(row=footer_row, column=2).value = "Reporting notes"
-    wb.save(path)
+            ws.append([d, float(offset)])
+    ws.append([None, None])
+    ws.append(["End of history", "Reporting notes"])
+    footer_row = ws.max_row
+    wb.save(hist_ex)
     wb.close()
 
-    digest_before = hashlib.sha256(path.read_bytes()).hexdigest()
-    # keep a pristine copy as "the original workbook" that must stay untouched
-    original_copy.write_bytes(path.read_bytes())
+    fixtures = Path(__file__).parent / "fixtures"
+    exposure_summary = fixtures / "nisa" / "NISA_Monthly_Exposure_Summary_sanitized.xlsx"
+    expected_wal = calculate_wal(exposure_summary, expected_date)
+    config = WorkflowConfig(
+        as_of_date=expected_date,
+        mosers_all_programs_xlsx=fixtures / "NISA Monthly All Programs - Raw.xlsx",
+        hist_all_programs_3yr_xlsx=hist_all,
+        hist_ex_llc_3yr_xlsx=hist_ex,
+        hist_llc_3yr_xlsx=hist_llc,
+        monthly_pptx=tmp_path / "unused.pptx",
+        exposure_summary_xlsx=exposure_summary,
+        output_generators=tuple(
+            OutputGeneratorConfig(name=name, registration=f"builtin:{name}", stage="historical")
+            for name in ("historical_workbook", "historical_wal_workbook")
+        ),
+    )
+    run_dir = tmp_path / "run"
+    run_dir.mkdir()
+    digest_before = hashlib.sha256(hist_ex.read_bytes()).hexdigest()
+    outputs = run_module._update_historical_outputs(
+        run_dir=run_dir,
+        config=config,
+        parsed_by_variant={
+            variant: {"cprs_ch": []} for variant in ("all_programs", "ex_trend", "trend")
+        },
+        as_of_date=expected_date,
+        warnings=[],
+    )
 
-    historical_update.append_wal_row(path, px_date=date(2026, 2, 28), wal_value=99.5)
+    output_path = run_dir / hist_ex.name
+    assert output_path in outputs
+    assert hashlib.sha256(hist_ex.read_bytes()).hexdigest() == digest_before
 
-    # original copy is unchanged
-    assert hashlib.sha256(original_copy.read_bytes()).hexdigest() == digest_before
+    reloaded = openpyxl.load_workbook(output_path)
+    try:
+        sheet = reloaded[historical_update.SHEET_WAL]
+        vals = list(sheet.values)
+        pairs = []
+        for raw_date, wal in vals[1:]:
+            parsed = historical_update._try_coerce_cell_date(raw_date)
+            if parsed is not None:
+                pairs.append((parsed, wal))
+        expected_pairs = [(month, float(i)) for i, month in enumerate(months[2:], start=2)]
+        expected_pairs.append((expected_date, expected_wal))
+        assert pairs == expected_pairs
+        note_idx = vals.index(("Source note", "Imported from prior workbook"))
+        assert note_idx > 0
+        assert vals[note_idx - 1] == (None, None)
+        assert vals[footer_row - 1] == ("End of history", "Reporting notes")
+    finally:
+        reloaded.close()
+
+
+def test_append_wal_row_preserves_adjacent_footer_at_original_index(tmp_path: Path) -> None:
+    """Append with footer on the next row exercises insert_rows and positive padding_rows."""
+    openpyxl = pytest.importorskip("openpyxl")
+    path = tmp_path / "historical_wal.xlsx"
+    workbook = openpyxl.Workbook()
+    sheet = workbook.active
+    sheet.title = historical_update.SHEET_WAL
+    sheet.append(["Date", "WAL"])
+    months: list[date] = []
+    year, month = 2023, 1
+    for offset in range(37):
+        d = date(year, month, monthrange(year, month)[1])
+        months.append(d)
+        sheet.append([d, float(offset)])
+        month += 1
+        if month > 12:
+            month = 1
+            year += 1
+    footer = ("End of history", "Reporting notes")
+    sheet.append(footer)
+    footer_row = sheet.max_row
+    workbook.save(path)
+    workbook.close()
+
+    expected_date = date(2026, 2, 28)
+    expected_wal = 2.5
+    historical_update.append_wal_row(path, px_date=expected_date, wal_value=expected_wal)
 
     reloaded = openpyxl.load_workbook(path)
     try:
         sheet = reloaded[historical_update.SHEET_WAL]
-        pairs = []
-        for r in range(2, int(sheet.max_row) + 1):
-            parsed = historical_update._try_coerce_cell_date(sheet.cell(row=r, column=1).value)
-            if parsed is not None:
-                pairs.append((parsed, sheet.cell(row=r, column=2).value))
-        assert len(pairs) == 36
-        assert pairs[-1][0] == date(2026, 2, 28)
-        assert pairs[-1][1] == pytest.approx(99.5)
-        assert pairs[0][0] == months[2]
         vals = list(sheet.values)
-        assert (None, None) in vals or any(v[0] is None for v in vals)
-        assert ("Source note", "Imported from prior workbook") in vals
-        assert ("End of history", "Reporting notes") in vals
-        assert sheet.cell(row=footer_row, column=1).value == "End of history"
-        assert sheet.cell(row=footer_row, column=2).value == "Reporting notes"
+        pairs = []
+        for raw_date, wal in vals[1:]:
+            parsed = historical_update._try_coerce_cell_date(raw_date)
+            if parsed is not None:
+                pairs.append((parsed, wal))
+        expected_pairs = [(month, float(i)) for i, month in enumerate(months[2:], start=2)]
+        expected_pairs.append((expected_date, expected_wal))
+        assert pairs == expected_pairs
+        assert tuple(cell.value for cell in sheet[footer_row]) == footer
     finally:
         reloaded.close()
 
