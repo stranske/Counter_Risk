@@ -437,11 +437,18 @@ def _coerce_cell_date(value: Any) -> date | None:
     raise AppendDateError(f"Unable to parse existing worksheet date value: {value!r}")
 
 
+def _try_coerce_cell_date(value: Any) -> date | None:
+    try:
+        return _coerce_cell_date(value)
+    except (AppendDateError, TypeError, ValueError, OverflowError):
+        return None
+
+
 def _find_last_dated_row(worksheet: Any, *, header_row: int, date_column: int) -> int | None:
     max_row = int(getattr(worksheet, "max_row", header_row))
     for row_index in range(max_row, header_row, -1):
         raw_date = worksheet.cell(row=row_index, column=date_column).value
-        parsed = _coerce_cell_date(raw_date)
+        parsed = _try_coerce_cell_date(raw_date)
         if parsed is not None:
             return row_index
     return None
@@ -533,6 +540,13 @@ def _validate_preserved_wal_cells(
             )
 
 
+def _wal_row_has_content(worksheet: Any, row_index: int) -> bool:
+    max_col = int(getattr(worksheet, "max_column", 1) or 1)
+    return any(
+        worksheet.cell(row=row_index, column=col).value is not None for col in range(1, max_col + 1)
+    )
+
+
 def _trim_wal_sheet_to_rolling_window(
     worksheet: Any,
     *,
@@ -542,20 +556,30 @@ def _trim_wal_sheet_to_rolling_window(
 ) -> None:
     """Keep only the most recent *window_months* dated rows on the WAL sheet.
 
-    The counterparty sheets are trimmed to a 36-month rolling window on every
-    append, but the WAL sheet was not, so it grew unbounded (41 rows reaching back
-    to 2022-12 against the human workbook's 36). That makes the WAL chart's date
-    axis span a different range from every other chart in the deck.
+    Dated observations are identified with :func:`_coerce_cell_date` (text
+    dates included); notes, blank separators and footer labels are not counted.
+    Only the oldest excess dated rows are deleted (bottom-up) so layout rows
+    survive. If a trailing footer exists, blank padding is inserted just after
+    the last dated row so the footer stays at its original row index, matching
+    the pipeline's ``_trim_historical_sheet_to_rolling_window`` behaviour.
     """
     max_row = int(getattr(worksheet, "max_row", header_row))
     dated_rows = [
         row_index
         for row_index in range(header_row + 1, max_row + 1)
-        if worksheet.cell(row=row_index, column=date_column).value is not None
+        if _try_coerce_cell_date(worksheet.cell(row=row_index, column=date_column).value)
+        is not None
     ]
     excess = len(dated_rows) - window_months
-    if excess > 0:
-        worksheet.delete_rows(dated_rows[0], excess)
+    if excess <= 0:
+        return
+    first_trailing = dated_rows[-1] + 1
+    if first_trailing <= max_row and any(
+        _wal_row_has_content(worksheet, r) for r in range(first_trailing, max_row + 1)
+    ):
+        worksheet.insert_rows(first_trailing, excess)
+    for row_index in reversed(dated_rows[:excess]):
+        worksheet.delete_rows(row_index)
 
 
 def _copy_row_cell_presentation(

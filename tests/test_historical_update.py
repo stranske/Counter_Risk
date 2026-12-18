@@ -677,6 +677,79 @@ def test_append_wal_row_appends_px_date_and_wal_value(tmp_path: Path) -> None:
         reloaded.close()
 
 
+def test_append_wal_row_trims_to_36_after_save_and_reopen_and_preserves_original(
+    tmp_path: Path,
+) -> None:
+    import calendar as _cal
+    import hashlib
+
+    openpyxl = pytest.importorskip("openpyxl")
+    path = tmp_path / "historical_wal.xlsx"
+    original_copy = tmp_path / "original_wal.xlsx"
+
+    wb = openpyxl.Workbook()
+    ws = wb.active
+    ws.title = historical_update.SHEET_WAL
+    ws.cell(row=1, column=1).value = "Date"
+    ws.cell(row=1, column=2).value = "WAL"
+    months: list[date] = []
+    row = 2
+    for offset in range(37):
+        y, m = 2023 + offset // 12, 1 + offset % 12
+        d = date(y, m, _cal.monthrange(y, m)[1])
+        months.append(d)
+        if offset == 15:
+            ws.cell(row=row, column=1).value = None
+            row += 1
+            ws.cell(row=row, column=1).value = "Source note"
+            ws.cell(row=row, column=2).value = "Imported from prior workbook"
+            row += 1
+        if offset in (20, 22):
+            ws.cell(row=row, column=1).value = d.strftime("%m/%d/%Y")
+        elif offset == 24:
+            ws.cell(row=row, column=1).value = d.strftime("%Y-%m-%d")
+        else:
+            ws.cell(row=row, column=1).value = d
+        ws.cell(row=row, column=2).value = float(offset)
+        row += 1
+    # footer sits after a blank gap so its row index must survive trimming
+    footer_row = row + 1
+    ws.cell(row=footer_row, column=1).value = "End of history"
+    ws.cell(row=footer_row, column=2).value = "Reporting notes"
+    wb.save(path)
+    wb.close()
+
+    digest_before = hashlib.sha256(path.read_bytes()).hexdigest()
+    # keep a pristine copy as "the original workbook" that must stay untouched
+    original_copy.write_bytes(path.read_bytes())
+
+    historical_update.append_wal_row(path, px_date=date(2026, 2, 28), wal_value=99.5)
+
+    # original copy is unchanged
+    assert hashlib.sha256(original_copy.read_bytes()).hexdigest() == digest_before
+
+    reloaded = openpyxl.load_workbook(path)
+    try:
+        sheet = reloaded[historical_update.SHEET_WAL]
+        pairs = []
+        for r in range(2, int(sheet.max_row) + 1):
+            parsed = historical_update._try_coerce_cell_date(sheet.cell(row=r, column=1).value)
+            if parsed is not None:
+                pairs.append((parsed, sheet.cell(row=r, column=2).value))
+        assert len(pairs) == 36
+        assert pairs[-1][0] == date(2026, 2, 28)
+        assert pairs[-1][1] == pytest.approx(99.5)
+        assert pairs[0][0] == months[2]
+        vals = list(sheet.values)
+        assert (None, None) in vals or any(v[0] is None for v in vals)
+        assert ("Source note", "Imported from prior workbook") in vals
+        assert ("End of history", "Reporting notes") in vals
+        assert sheet.cell(row=footer_row, column=1).value == "End of history"
+        assert sheet.cell(row=footer_row, column=2).value == "Reporting notes"
+    finally:
+        reloaded.close()
+
+
 def test_append_wal_row_rejects_non_monotonic_date(tmp_path: Path) -> None:
     openpyxl = pytest.importorskip("openpyxl")
     workbook_path = tmp_path / "historical.xlsx"
