@@ -7,7 +7,7 @@ from datetime import date
 from pathlib import Path
 from typing import Any
 
-from openpyxl import load_workbook
+import pytest
 
 from counter_risk.config import WorkflowConfig
 from counter_risk.observability.langsmith_fleet import FleetRunContext, build_fleet_records
@@ -108,10 +108,11 @@ def test_top_exposures_carry_source_evidence_that_validates_in_manifest(
 
 
 def test_repeated_labels_keep_their_workbook_rows_after_overlay_and_ranking(tmp_path: Path) -> None:
+    openpyxl = pytest.importorskip("openpyxl")
     fixtures = Path(__file__).resolve().parents[1] / "fixtures"
     workbook_name = "MOSERS Counterparty Risk Summary 12-31-2025 - {}.xlsx"
     workbook_path = tmp_path / workbook_name.format("All Programs")
-    workbook = load_workbook(fixtures / workbook_path.name)
+    workbook = openpyxl.load_workbook(fixtures / workbook_path.name)
     del workbook["CPRS - FCM"]
     sheet = workbook.create_sheet("CPRS - FCM")
     sheet.append(
