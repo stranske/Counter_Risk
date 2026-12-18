@@ -1500,11 +1500,17 @@ def _load_repo_cash_by_counterparty(
                 summary["reconciliation_findings"].append(
                     {
                         "code": "orphan_override_counterparties",
-                        "severity": "warn",
+                        "severity": "fail" if fail_policy == "strict" else "warn",
                         "message": finding_message,
                     }
                 )
-                warnings.append(finding_message)
+                # Enforce policy before the overlay so strict mode never merges
+                # orphan overrides into cash totals.
+                _handle_repo_cash_condition(
+                    finding_message,
+                    warnings=warnings,
+                    fail_policy=fail_policy,
+                )
             repo_cash_by_counterparty.update(overrides)
             summary["applied_override_count"] = len(overrides)
             summary["raw_override_row_count"] = len(audit_rows)

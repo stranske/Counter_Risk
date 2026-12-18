@@ -7163,6 +7163,7 @@ def _build_strict_repo_cash_pipeline_inputs(
     fail_policy: Literal["warn", "strict"],
     daily_holdings_pdf: Path,
     cibc_notional_shortfall: float = 0.0,
+    cash_overrides_csv: Path | None = None,
 ) -> tuple[Path, dict[str, dict[str, Any]]]:
     import pandas as pd
     import yaml
@@ -7173,6 +7174,7 @@ def _build_strict_repo_cash_pipeline_inputs(
         update={
             "daily_holdings_pdf": daily_holdings_pdf,
             "enable_ppt_output": False,
+            "cash_overrides_csv": cash_overrides_csv,
         }
     )
     for mosers_field in (
@@ -7886,6 +7888,139 @@ def test_strict_repo_cash_reconciliation_retains_source_scope(
     totals = checks["cprs_ch_totals_check"]
     assert totals["reporting_basis"] == "post_repo_cash_overlay"
     assert totals["mosers_cprs_ch_total_notional"] == totals["computed_total_notional"] == expected
+
+
+def _run_orphan_repo_cash_override_case(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    *,
+    fail_policy: Literal["warn", "strict"],
+    override_rows: str,
+) -> tuple[Path, dict[str, dict[str, Any]], dict[str, Any]]:
+    overrides_path = tmp_path / "cash-overrides.csv"
+    overrides_path.write_text(f"counterparty,cash_value,note\n{override_rows}", encoding="utf-8")
+    config_path, parsed = _build_strict_repo_cash_pipeline_inputs(
+        tmp_path,
+        fail_policy=fail_policy,
+        daily_holdings_pdf=Path("tests/fixtures/daily_holdings_sample_1.pdf").resolve(),
+        cash_overrides_csv=overrides_path,
+    )
+    captured: dict[str, Any] = {}
+    original_compute_metrics = run_module._compute_metrics
+
+    def _capture_metrics(
+        parsed_by_variant: dict[str, dict[str, Any]],
+    ) -> tuple[dict[str, list[dict[str, Any]]], dict[str, list[dict[str, Any]]]]:
+        rows = run_module._records(parsed_by_variant["all_programs"]["totals"])
+        captured["cash_by_counterparty"] = {
+            row["counterparty"]: run_module._row_numeric_value(row, aliases=("Cash", "cash"))
+            for row in rows
+        }
+        return original_compute_metrics(parsed_by_variant)
+
+    monkeypatch.setattr(run_module, "_parse_inputs", lambda _: parsed)
+    monkeypatch.setattr(run_module, "_compute_metrics", _capture_metrics)
+    monkeypatch.setattr(run_module, "_update_historical_outputs", lambda **_: [])
+    monkeypatch.setattr(
+        run_module,
+        "_write_outputs",
+        lambda **_: (
+            [],
+            run_module.PptProcessingResult(status=run_module.PptProcessingStatus.SKIPPED),
+        ),
+    )
+    return config_path, parsed, captured
+
+
+def test_orphan_repo_cash_override_strict_fails_before_updating_totals(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    config_path, parsed, captured = _run_orphan_repo_cash_override_case(
+        tmp_path,
+        monkeypatch,
+        fail_policy="strict",
+        override_rows="UnknownBank,99.0,stale override\n",
+    )
+    pre_totals = run_module._records(parsed["all_programs"]["totals"])
+    pre_cprs_ch = run_module._records(parsed["all_programs"]["cprs_ch"])
+    output_dir = tmp_path / "run"
+
+    with pytest.raises(RuntimeError, match="Pipeline failed during parse stage") as exc_info:
+        run_pipeline(config_path, output_dir=output_dir)
+
+    cause = exc_info.value.__cause__
+    assert isinstance(cause, ValueError)
+    assert "not found in base source" in str(cause)
+    assert "UnknownBank" in str(cause)
+    # The overlay never ran: totals and CPRS-CH are untouched and nothing was published.
+    assert captured == {}
+    assert run_module._records(parsed["all_programs"]["totals"]) == pre_totals
+    assert run_module._records(parsed["all_programs"]["cprs_ch"]) == pre_cprs_ch
+    assert "repo_cash_overlay_counterparties" not in parsed["all_programs"]
+    assert not (output_dir / "manifest.json").exists()
+
+
+def test_orphan_repo_cash_override_warn_keeps_warning_and_overlay(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    config_path, _parsed, captured = _run_orphan_repo_cash_override_case(
+        tmp_path,
+        monkeypatch,
+        fail_policy="warn",
+        override_rows="UnknownBank,99.0,stale override\n",
+    )
+
+    run_dir = run_pipeline(config_path, output_dir=tmp_path / "run")
+
+    message = "Override file contains counterparties not found in base source: UnknownBank."
+    manifest = json.loads((run_dir / "manifest.json").read_text(encoding="utf-8"))
+    summary = manifest["repo_cash_summary"]
+    assert summary["orphan_override_counterparties"] == ["UnknownBank"]
+    assert {
+        "code": "orphan_override_counterparties",
+        "severity": "warn",
+        "message": message,
+    } in summary["reconciliation_findings"]
+    assert message in manifest["warnings"]
+    assert summary["applied_override_count"] == 1
+    assert summary["total_cash"] == pytest.approx(1_700_099.0)
+    assert captured["cash_by_counterparty"] == {
+        "Citibank": 0.0,
+        "CIBC": 1_250_000.0,
+        "ASL": 300_000.0,
+        "South Street": 150_000.0,
+        "UnknownBank": 99.0,
+    }
+
+
+def test_orphan_repo_cash_override_control_existing_counterparty_runs_in_strict(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    config_path, _parsed, captured = _run_orphan_repo_cash_override_case(
+        tmp_path,
+        monkeypatch,
+        fail_policy="strict",
+        override_rows="CIBC,1000000.0,desk correction\n",
+    )
+
+    run_dir = run_pipeline(config_path, output_dir=tmp_path / "run")
+
+    manifest = json.loads((run_dir / "manifest.json").read_text(encoding="utf-8"))
+    summary = manifest["repo_cash_summary"]
+    assert summary["orphan_override_counterparties"] == []
+    assert not any(
+        finding["code"] == "orphan_override_counterparties"
+        for finding in summary["reconciliation_findings"]
+    )
+    assert summary["applied_override_count"] == 1
+    assert summary["total_cash"] == pytest.approx(1_450_000.0)
+    assert captured["cash_by_counterparty"] == {
+        "Citibank": 0.0,
+        "CIBC": 1_000_000.0,
+        "ASL": 300_000.0,
+        "South Street": 150_000.0,
+    }
+    assert manifest["reconciliation_results"]["status"] == "passed"
 
 
 def test_reconciliation_post_repo_cash_edge_cases_non_totals_source_scope_direct_sanity_and_case_folding() -> (
