@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import math
 import platform as platform_module
 import posixpath
 import subprocess
@@ -37,7 +38,16 @@ def manifest_top_exposure(
     *, variant: str, counterparty: str, notional: float, source_evidence: object
 ) -> dict[str, Any]:
     """Render a ranked exposure with its worksheet locator in the manifest schema."""
-    locator = source_evidence if isinstance(source_evidence, Mapping) else {}
+    if isinstance(source_evidence, Mapping):
+        locator = source_evidence
+    elif source_evidence is None or (
+        isinstance(source_evidence, float) and math.isnan(source_evidence)
+    ):
+        locator = {}
+    else:
+        raise TypeError(
+            f"source_evidence must be a mapping, None, or NaN; got {type(source_evidence).__name__}"
+        )
     return {
         "counterparty": counterparty,
         "notional": notional,

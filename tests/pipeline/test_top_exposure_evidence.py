@@ -12,7 +12,7 @@ import pytest
 from counter_risk.config import WorkflowConfig
 from counter_risk.observability.langsmith_fleet import FleetRunContext, build_fleet_records
 from counter_risk.pipeline import run as run_module
-from counter_risk.pipeline.manifest import ManifestBuilder
+from counter_risk.pipeline.manifest import ManifestBuilder, manifest_top_exposure
 from counter_risk.pipeline.manifest_schema import validate_manifest
 
 
@@ -151,7 +151,9 @@ def test_repeated_labels_keep_their_workbook_rows_after_overlay_and_ranking(tmp_
     )
     assert overlay["applied_to_totals"] is True
     exposures, changes = run_module._compute_metrics(parsed)
-    builder = ManifestBuilder(config=config, as_of_date=date(2026, 2, 13), run_date=date(2026, 2, 14))
+    builder = ManifestBuilder(
+        config=config, as_of_date=date(2026, 2, 13), run_date=date(2026, 2, 14)
+    )
     manifest = builder.build(
         run_dir=tmp_path,
         input_hashes=dict.fromkeys(input_paths, "sha256"),
@@ -186,6 +188,27 @@ def test_repeated_labels_keep_their_workbook_rows_after_overlay_and_ranking(tmp_
         {"counterparty": "Alpha Bank", "notional_change": 26.0},
         {"counterparty": "Alpha Bank", "notional_change": 3.0},
     ]
+
+
+def test_manifest_top_exposure_nan_source_evidence_yields_null_coordinates() -> None:
+    entry = manifest_top_exposure(
+        variant="all_programs",
+        counterparty="Alpha Bank",
+        notional=100.0,
+        source_evidence=float("nan"),
+    )
+    assert entry["evidence"]["sheet"] is None
+    assert entry["evidence"]["row"] is None
+
+
+def test_manifest_top_exposure_rejects_non_mapping_source_evidence() -> None:
+    with pytest.raises(TypeError, match="source_evidence must be a mapping"):
+        manifest_top_exposure(
+            variant="all_programs",
+            counterparty="Alpha Bank",
+            notional=100.0,
+            source_evidence=["CPRS - FCM", 42],
+        )
 
 
 def test_langsmith_fleet_records_do_not_export_evidence_fields() -> None:
