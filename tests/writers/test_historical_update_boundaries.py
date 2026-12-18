@@ -278,12 +278,11 @@ def test_wal_trim_preserves_layout_with_mixed_dates_and_separators():
         parsed = history._try_coerce_cell_date(ws.cell(row=r, column=1).value)
         if parsed is not None:
             dated.append((parsed, ws.cell(row=r, column=2).value))
-    assert len(dated) == 36
-    assert dated[0][0] == months[1]
-    assert dated[-1][0] == months[-1]
+    assert dated == [(month, float(i)) for i, month in enumerate(months[1:], start=1)]
     vals = list(ws.values)
-    assert (None, None) in vals
-    assert ("Source note", "Imported from prior workbook") in vals
+    note_idx = vals.index(("Source note", "Imported from prior workbook"))
+    assert note_idx > 0
+    assert vals[note_idx - 1] == (None, None)
     assert ws.cell(row=footer_row, column=1).value == "End of history"
     assert ws.cell(row=footer_row, column=2).value == "Reporting notes"
     wb.close()
