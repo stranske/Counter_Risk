@@ -281,7 +281,7 @@ def test_wal_trim_preserves_layout_with_mixed_dates_and_separators():
     assert len(dated) == 36
     assert dated[0][0] == months[1]
     assert dated[-1][0] == months[-1]
-    vals = [row for row in ws.values]
+    vals = list(ws.values)
     assert (None, None) in vals
     assert ("Source note", "Imported from prior workbook") in vals
     assert ws.cell(row=footer_row, column=1).value == "End of history"
