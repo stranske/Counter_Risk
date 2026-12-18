@@ -775,31 +775,46 @@ def test_append_wal_row_trims_to_36_after_save_and_reopen_and_preserves_original
 
 
 def test_append_wal_row_preserves_adjacent_footer_at_original_index(tmp_path: Path) -> None:
+    """Append with footer on the next row exercises insert_rows and positive padding_rows."""
     openpyxl = pytest.importorskip("openpyxl")
     path = tmp_path / "historical_wal.xlsx"
     workbook = openpyxl.Workbook()
     sheet = workbook.active
     sheet.title = historical_update.SHEET_WAL
     sheet.append(["Date", "WAL"])
-    for year in range(2023, 2026):
-        for month in range(1, 13):
-            sheet.append([date(year, month, monthrange(year, month)[1]), 2.0])
+    months: list[date] = []
+    year, month = 2023, 1
+    for offset in range(37):
+        d = date(year, month, monthrange(year, month)[1])
+        months.append(d)
+        sheet.append([d, float(offset)])
+        month += 1
+        if month > 12:
+            month = 1
+            year += 1
     footer = ("End of history", "Reporting notes")
     sheet.append(footer)
     footer_row = sheet.max_row
     workbook.save(path)
     workbook.close()
 
-    expected_date = date(2026, 1, 31)
-    historical_update.append_wal_row(path, px_date=expected_date, wal_value=2.5)
+    expected_date = date(2026, 2, 28)
+    expected_wal = 2.5
+    historical_update.append_wal_row(path, px_date=expected_date, wal_value=expected_wal)
 
     reloaded = openpyxl.load_workbook(path)
     try:
         sheet = reloaded[historical_update.SHEET_WAL]
+        vals = list(sheet.values)
+        pairs = []
+        for raw_date, wal in vals[1:]:
+            parsed = historical_update._try_coerce_cell_date(raw_date)
+            if parsed is not None:
+                pairs.append((parsed, wal))
+        expected_pairs = [(month, float(i)) for i, month in enumerate(months[2:], start=2)]
+        expected_pairs.append((expected_date, expected_wal))
+        assert pairs == expected_pairs
         assert tuple(cell.value for cell in sheet[footer_row]) == footer
-        appended_date, appended_wal = (cell.value for cell in sheet[footer_row - 1])
-        assert historical_update._coerce_cell_date(appended_date) == expected_date
-        assert appended_wal == 2.5
     finally:
         reloaded.close()
 
