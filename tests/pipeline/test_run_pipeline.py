@@ -90,6 +90,10 @@ class _FakeDataFrame:
     def __setitem__(self, key: str, value: Any) -> None:
         if key not in self.columns:
             self.columns.append(key)
+        if isinstance(value, (list, tuple)) and len(value) == len(self._rows):
+            for row, item in zip(self._rows, value, strict=True):
+                row[key] = item
+            return
         for row in self._rows:
             row[key] = value
 
