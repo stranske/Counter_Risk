@@ -73,9 +73,9 @@ from counter_risk.outputs.registry import OutputGeneratorRegistry, OutputGenerat
 from counter_risk.parsers import (
     parse_cprs_ch,
     parse_fcm_totals,
-    parse_fcm_totals_with_evidence,
     parse_futures_detail,
 )
+from counter_risk.parsers.cprs_fcm import parse_fcm_totals_with_row_evidence
 from counter_risk.parsers.daily_holdings_pdf import parse_daily_holdings_pdf
 from counter_risk.parsers.repo_cash_sources import (
     find_duplicate_counterparty_names,
@@ -83,8 +83,7 @@ from counter_risk.parsers.repo_cash_sources import (
     load_repo_cash_structured_source,
 )
 from counter_risk.pipeline.data_quality import MOSERS_LAYOUT_OVERFLOW, build_data_quality
-from counter_risk.pipeline.evidence import top_exposure_evidence
-from counter_risk.pipeline.manifest import ManifestBuilder
+from counter_risk.pipeline.manifest import ManifestBuilder, manifest_top_exposure
 from counter_risk.pipeline.parsing_types import (
     UnmappedCounterpartyError,
 )
@@ -1938,12 +1937,11 @@ def _parse_inputs(input_paths: dict[str, Path]) -> dict[str, dict[str, Any]]:
     parsed: dict[str, dict[str, Any]] = {}
     for variant, workbook_path in variants:
         LOGGER.info("parse_start variant=%s file=%s", variant, workbook_path)
-        totals_df, totals_evidence = parse_fcm_totals_with_evidence(workbook_path)
+        totals_df = parse_fcm_totals_with_row_evidence(workbook_path)
         futures_df = parse_futures_detail(workbook_path)
         cprs_ch_df = parse_cprs_ch(workbook_path)
         parsed[variant] = {
             "totals": totals_df,
-            "totals_evidence": totals_evidence,
             "futures": futures_df,
             "cprs_ch": cprs_ch_df,
         }
@@ -2023,7 +2021,6 @@ def _compute_metrics(
     for variant, parsed in parsed_by_variant.items():
         totals_df = parsed["totals"]
         totals_records = _records(totals_df)
-        totals_evidence = cast(dict[str, Mapping[str, Any]], parsed.get("totals_evidence", {}))
 
         if not totals_records:
             top_exposures[variant] = []
@@ -2038,20 +2035,12 @@ def _compute_metrics(
             reverse=True,
         )
         top_exposures[variant] = [
-            {
-                "counterparty": str(record.get("counterparty", "")),
-                "notional": _find_numeric(record, ("Notional",), field="Notional", default=0.0),
-                "evidence": top_exposure_evidence(
-                    variant=variant,
-                    sheet=totals_evidence.get(str(record.get("counterparty", "")), {}).get("sheet"),
-                    row=totals_evidence.get(str(record.get("counterparty", "")), {}).get("row"),
-                    method=str(
-                        totals_evidence.get(str(record.get("counterparty", "")), {}).get(
-                            "method", "nisa_parser"
-                        )
-                    ),
-                ),
-            }
+            manifest_top_exposure(
+                variant=variant,
+                counterparty=str(record.get("counterparty", "")),
+                notional=_find_numeric(record, ("Notional",), field="Notional", default=0.0),
+                source_evidence=record.get("source_evidence"),
+            )
             for record in sorted_exposures[:5]
         ]
 

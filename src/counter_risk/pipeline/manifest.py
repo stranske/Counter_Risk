@@ -16,11 +16,12 @@ import counter_risk
 from counter_risk.config import WorkflowConfig
 from counter_risk.dates import DateResolution
 from counter_risk.pipeline.data_quality import build_data_quality
+from counter_risk.pipeline.evidence import top_exposure_evidence
 from counter_risk.pipeline.manifest_schema import MANIFEST_SCHEMA_VERSION, validate_manifest
 from counter_risk.pipeline.ppt_naming import resolve_ppt_output_names
 from counter_risk.pipeline.warnings import WarningsCollector, _is_blank_warning_value
 
-__all__ = ["ManifestBuilder", "WarningsCollector"]
+__all__ = ["ManifestBuilder", "WarningsCollector", "manifest_top_exposure"]
 
 _DATA_QUALITY_SUMMARY_FILENAME = "DATA_QUALITY_SUMMARY.txt"
 _SEVERITY_DISPLAY_ORDER = ("info", "warn", "fail")
@@ -30,6 +31,23 @@ _STATUS_GUIDANCE = {
     "warn": "Review warnings before sending.",
     "fail": "Do not send until failing checks are resolved.",
 }
+
+
+def manifest_top_exposure(
+    *, variant: str, counterparty: str, notional: float, source_evidence: object
+) -> dict[str, Any]:
+    """Render a ranked exposure with its worksheet locator in the manifest schema."""
+    locator = source_evidence if isinstance(source_evidence, Mapping) else {}
+    return {
+        "counterparty": counterparty,
+        "notional": notional,
+        "evidence": top_exposure_evidence(
+            variant=variant,
+            sheet=locator.get("sheet"),
+            row=locator.get("row"),
+            method=str(locator.get("method", "nisa_parser")),
+        ),
+    }
 
 
 @dataclass(frozen=True)
