@@ -119,6 +119,14 @@ def parse_fcm_totals_with_evidence(
     )
 
 
+def parse_fcm_totals_with_row_evidence(path: Path | str) -> Any:  # pandas.DataFrame
+    """Parse totals with a workbook locator attached to each row for the pipeline."""
+    records = _parse_fcm_total_records(path)
+    totals = _to_dataframe(records=records, columns=_TOTAL_COLUMNS, dtypes=_TOTAL_DTYPES)
+    totals["source_evidence"] = [_fcm_total_evidence(record) for record in records]
+    return totals
+
+
 def parse_fcm_total_evidence(path: Path | str) -> dict[str, FcmTotalEvidence]:
     """Return source-location evidence keyed by parsed counterparty."""
     return _fcm_total_evidence_from_records(_parse_fcm_total_records(path))
@@ -127,16 +135,17 @@ def parse_fcm_total_evidence(path: Path | str) -> dict[str, FcmTotalEvidence]:
 def _fcm_total_evidence_from_records(
     records: list[dict[str, object]],
 ) -> dict[str, FcmTotalEvidence]:
-    evidence: dict[str, FcmTotalEvidence] = {}
-    for record in records:
-        row = record["source_row"]
-        evidence[str(record["counterparty"])] = {
-            "counterparty": str(record["counterparty"]),
-            "sheet": str(record["source_sheet"]),
-            "row": row if isinstance(row, int) else int(str(row)),
-            "method": "nisa_parser",
-        }
-    return evidence
+    return {str(record["counterparty"]): _fcm_total_evidence(record) for record in records}
+
+
+def _fcm_total_evidence(record: dict[str, object]) -> FcmTotalEvidence:
+    row = record["source_row"]
+    return {
+        "counterparty": str(record["counterparty"]),
+        "sheet": str(record["source_sheet"]),
+        "row": row if isinstance(row, int) else int(str(row)),
+        "method": "nisa_parser",
+    }
 
 
 def _parse_fcm_total_records(path: Path | str) -> list[dict[str, object]]:
