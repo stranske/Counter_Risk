@@ -744,6 +744,8 @@ def test_append_wal_row_trims_to_36_after_save_and_reopen_and_preserves_original
         assert (None, None) in vals or any(v[0] is None for v in vals)
         assert ("Source note", "Imported from prior workbook") in vals
         assert ("End of history", "Reporting notes") in vals
+        assert sheet.cell(row=footer_row, column=1).value == "End of history"
+        assert sheet.cell(row=footer_row, column=2).value == "Reporting notes"
     finally:
         reloaded.close()
 
