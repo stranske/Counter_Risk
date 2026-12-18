@@ -243,6 +243,52 @@ def test_cell_date_rejects_unrecognized_values(value):
         history._coerce_cell_date(value)
 
 
+def _build_wal_sheet_with_37_mixed_observations():
+    """37 dated WAL rows (mixed cell types) interleaved with layout rows."""
+    import calendar as _cal
+
+    openpyxl = pytest.importorskip("openpyxl")
+    wb = openpyxl.Workbook()
+    ws = wb.active
+    ws.append(["Date", "WAL"])
+    months = []
+    for offset in range(37):
+        y, m = 2023 + offset // 12, 1 + offset % 12
+        d = date(y, m, _cal.monthrange(y, m)[1])
+        months.append(d)
+        if offset == 15:
+            ws.append([None, None])  # blank separator
+            ws.append(["Source note", "Imported from prior workbook"])
+        if offset in (20, 22):
+            ws.append([d.strftime("%m/%d/%Y"), float(offset)])  # supported text date counts once
+        elif offset == 24:
+            ws.append([d.strftime("%Y-%m-%d"), float(offset)])
+        else:
+            ws.append([d, float(offset)])
+    ws.append(["End of history", "Reporting notes"])  # footer
+    return wb, ws, months
+
+
+def test_wal_trim_preserves_layout_with_mixed_dates_and_separators():
+    wb, ws, months = _build_wal_sheet_with_37_mixed_observations()
+    footer_row = ws.max_row
+    history._trim_wal_sheet_to_rolling_window(ws, header_row=1, date_column=1)
+    dated = []
+    for r in range(2, ws.max_row + 1):
+        parsed = history._try_coerce_cell_date(ws.cell(row=r, column=1).value)
+        if parsed is not None:
+            dated.append((parsed, ws.cell(row=r, column=2).value))
+    assert len(dated) == 36
+    assert dated[0][0] == months[1]
+    assert dated[-1][0] == months[-1]
+    vals = [row for row in ws.values]
+    assert (None, None) in vals
+    assert ("Source note", "Imported from prior workbook") in vals
+    assert ws.cell(row=footer_row, column=1).value == "End of history"
+    assert ws.cell(row=footer_row, column=2).value == "Reporting notes"
+    wb.close()
+
+
 def test_wal_rolling_window_removes_oldest_observations():
     openpyxl = pytest.importorskip("openpyxl")
     workbook = openpyxl.Workbook()
